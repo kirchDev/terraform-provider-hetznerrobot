@@ -65,21 +65,57 @@ func (t trafficSettings) form() url.Values {
 	return f
 }
 
+// Hetzner removes traffic limits and warnings from the Robot webservice on
+// 2027-01-12: POST /ip/{ip} and POST /subnet/{net-ip} go away, and the four
+// fields disappear from every IP and subnet response. Until then they keep
+// working; the messages below warn whoever still sets or reads them.
+const (
+	trafficCutoff = "2027-01-12"
+
+	trafficDeprecation = "Hetzner removes traffic warnings from the Robot webservice on " + trafficCutoff +
+		". Remove this argument from the configuration; it will be removed in the next breaking release."
+	trafficDSDeprecation = "Hetzner removes traffic warnings from the Robot webservice on " + trafficCutoff +
+		"; Robot stops returning this attribute then, and it will be removed in the next breaking release."
+)
+
+// trafficDeprecationNote is the callout a schema description carries for the
+// shutdown, so the rendered docs show it as well as plan and apply.
+func trafficDeprecationNote(what string) string {
+	return "\n\n~> **Deprecated:** Hetzner removes traffic warnings from the Robot webservice on " + trafficCutoff +
+		". " + what
+}
+
 func trafficAttrs() map[string]schema.Attribute {
+	warnings := optBool("Whether Robot sends traffic warnings.")
+	hourly := optInt("Hourly traffic limit in MB that triggers a warning.")
+	daily := optInt("Daily traffic limit in MB that triggers a warning.")
+	monthly := optInt("Monthly traffic limit in GB that triggers a warning.")
+	warnings.DeprecationMessage = trafficDeprecation
+	hourly.DeprecationMessage = trafficDeprecation
+	daily.DeprecationMessage = trafficDeprecation
+	monthly.DeprecationMessage = trafficDeprecation
 	return map[string]schema.Attribute{
-		"traffic_warnings": optBool("Whether Robot sends traffic warnings."),
-		"traffic_hourly":   optInt("Hourly traffic limit in MB that triggers a warning."),
-		"traffic_daily":    optInt("Daily traffic limit in MB that triggers a warning."),
-		"traffic_monthly":  optInt("Monthly traffic limit in GB that triggers a warning."),
+		"traffic_warnings": warnings,
+		"traffic_hourly":   hourly,
+		"traffic_daily":    daily,
+		"traffic_monthly":  monthly,
 	}
 }
 
 func trafficDSAttrs() map[string]dschema.Attribute {
+	warnings := dsBool("Whether Robot sends traffic warnings.")
+	hourly := dsInt("Hourly traffic limit in MB.")
+	daily := dsInt("Daily traffic limit in MB.")
+	monthly := dsInt("Monthly traffic limit in GB.")
+	warnings.DeprecationMessage = trafficDSDeprecation
+	hourly.DeprecationMessage = trafficDSDeprecation
+	daily.DeprecationMessage = trafficDSDeprecation
+	monthly.DeprecationMessage = trafficDSDeprecation
 	return map[string]dschema.Attribute{
-		"traffic_warnings": dsBool("Whether Robot sends traffic warnings."),
-		"traffic_hourly":   dsInt("Hourly traffic limit in MB."),
-		"traffic_daily":    dsInt("Daily traffic limit in MB."),
-		"traffic_monthly":  dsInt("Monthly traffic limit in GB."),
+		"traffic_warnings": warnings,
+		"traffic_hourly":   hourly,
+		"traffic_daily":    daily,
+		"traffic_monthly":  monthly,
 	}
 }
 
@@ -166,7 +202,14 @@ func (r *ipResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 		MarkdownDescription: "A single IPv4 address of a server, adopted to manage its traffic warnings. IPs cannot be " +
 			"created here (order one with `hetznerrobot_server_addon_order`). Destroying the resource only forgets the IP; " +
 			"cancel it with `hetznerrobot_ip_cancellation`. A server's IPv6 addresses are a /64 subnet: manage their " +
-			"traffic warnings with `hetznerrobot_subnet`.",
+			"traffic warnings with `hetznerrobot_subnet`." +
+			trafficDeprecationNote("They are the only setting of this resource, so it will be removed in the next "+
+				"breaking release: read the IP with the `hetznerrobot_ip` data source instead. Remove the resource "+
+				"block before upgrading to that release — that only forgets the IP; the release without the resource "+
+				"cannot read it from state any more."),
+		DeprecationMessage: "Hetzner removes traffic warnings, the only setting of this resource, from the Robot webservice on " +
+			trafficCutoff + ". Use the hetznerrobot_ip data source instead, and remove the resource block before upgrading to the " +
+			"release that drops it — removing it only forgets the IP.",
 		Attributes: mergeAttrs(trafficAttrs(), map[string]schema.Attribute{
 			"ip":            reqStrNew("The IP address."),
 			"gateway":       stableStr("Gateway."),

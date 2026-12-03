@@ -50,6 +50,7 @@ Two layers coexist:
 - Errors are `{"error": {"status", "code", "message"}}` plus `missing`/`invalid` for `INVALID_INPUT`. **The rate limit is a 403 `RATE_LIMIT_EXCEEDED`** with hourly windows per endpoint — never retried. Retries: transport errors and 5xx on GET, 503 (maintenance) on writes — **except `/order/*`**, where a duplicate would buy twice.
 - Types are inconsistent across the doc (`server_number` Integer vs String, a subnet `mask` 29 vs `"29"`, `cancellation_date` vs `cancellation-date`, boot `os`/`dist`/`lang` an array while inactive and a string once active). `client.FlexInt`/`FlexString`/`FlexFloat`/`StringOrList` accept every spelling.
 - **Live findings (2026-10):** `/order/*` answers **401 `UNAUTHORIZED`** — not the documented 412 — while ordering is not enabled for the webservice user (whether that counts towards the IP block is unknown, so the live suite only touches `/order` on opt-in). An empty `/vswitch` is `200 []`, not a 404, and a vSwitch cancelled `now` disappears from the list at once. Reading the cancellation of an **IPv6 subnet** is a 409 `CONFLICT` ("cancellation of IPv6 subnet is not possible"); the main IPv4 address answers it normally. Responses carry undocumented extras (`vswitch_id` on subnets, `arch` and `boot_time` on boot configs) — the decoders ignore them.
+- **Traffic warnings end on 2027-01-12** (Hetzner notice, documented in the webservice docs): `POST /ip/{ip}` and `POST /subnet/{net-ip}` are removed, and `traffic_warnings`/`_hourly`/`_daily`/`_monthly` leave every IP and subnet response. The provider deprecates them and the `hetznerrobot_ip`/`_subnet` resources (#18); the removal (#19) ships as a breaking release and must not merge before the cutoff.
 - **Storage Box endpoints only work for the inclusive BX10**; every write there is limited to **1 per 5 seconds** — the client paces non-GET `/storagebox*` calls.
 - Firewall and vSwitch changes are asynchronous (`in process`); the resources wait (`waitFor`, `pollInterval`). Orders wait for their transaction a minute apart (`orderPollInterval`) because transaction reads are capped at 500 per hour.
 
@@ -115,7 +116,7 @@ TF_CLI_CONFIG_FILE=/tmp/hetznerrobot.tfrc tofu -chdir=path/to/example plan
 
 ## Release & publishing
 
-- **release-please** (`.github/workflows/release-please.yml`, `release-type: go`) owns versioning + CHANGELOG + the tag + GitHub release.
+- **release-please** (`.github/workflows/release.yml`, `release-type: go`) owns versioning + CHANGELOG + the tag + GitHub release.
 - When it cuts a release, the **GoReleaser** job in the same workflow builds the cross-platform archives, **GPG-signs** the checksums and **appends** them to the release (`release.mode: append`).
 - The registry consumes the per-platform zips + `SHA256SUMS` + detached `.sig` + `manifest.json` (protocol `6.0`, from `terraform-registry-manifest.json`).
 - The GPG key in `KEYS` is the **same** key the sibling providers use — already registered, nothing to rotate.
@@ -169,7 +170,7 @@ What follows for a new repo:
 
 - **Do not paste a workflow body back in.** If a stub almost fits, the answer is an input on the body or an own job beside the call — see that repository's `docs/1.guides/2.add-a-body.md`.
 - **The pins are commit SHAs with the version as a trailing comment.** Dependabot raises the bumps; the `github-actions` ecosystem is already configured in `.github/dependabot.yml`.
-- **A repo that publishes something** adds its own job to `release-please.yml`, gated on `needs.release-please.outputs.release-created`.
+- **A repo that publishes something** adds its own job to `release.yml`, gated on `needs.release-please.outputs.release-created`.
 - **A repo with a compiled language** names it in `codeql.yml`'s `languages` input rather than forking the workflow.
 - **Checks come from `package.json`.** `ci.yml` runs whatever the `check` script chains, so adding a check needs no workflow change at all.
 

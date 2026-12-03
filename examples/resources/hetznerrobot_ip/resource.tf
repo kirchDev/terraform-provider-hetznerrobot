@@ -1,4 +1,6 @@
 # Adopts an IP to manage its traffic warnings; destroying it only forgets it.
+# Deprecated: Hetzner removes traffic warnings on 2027-01-12 — read the IP with
+# the hetznerrobot_ip data source instead.
 resource "hetznerrobot_ip" "main" {
   ip               = "123.123.123.123"
   traffic_warnings = true

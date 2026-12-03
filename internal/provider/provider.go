@@ -128,7 +128,6 @@ func (p *HetznerRobotProvider) Resources(_ context.Context) []func() resource.Re
 		NewFirewallTemplateResource,
 		NewIPCancellationResource,
 		NewIPMACResource,
-		NewIPResource,
 		NewRDNSResource,
 		NewServerAddonOrderResource,
 		NewServerCancellationResource,
@@ -143,7 +142,6 @@ func (p *HetznerRobotProvider) Resources(_ context.Context) []func() resource.Re
 		NewStorageBoxSubaccountResource,
 		NewSubnetCancellationResource,
 		NewSubnetMACResource,
-		NewSubnetResource,
 		NewVSwitchResource,
 		NewWakeOnLANResource,
 	}

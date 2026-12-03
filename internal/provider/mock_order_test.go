@@ -337,7 +337,6 @@ func (m *mockRobot) advanceServerOrder(tx map[string]any) {
 		m.put("ip", ip, map[string]any{
 			"ip": ip, "gateway": "198.51.100.1", "mask": int64(26), "broadcast": "198.51.100.63",
 			"server_ip": ip, "server_number": number, "locked": false, "separate_mac": nil,
-			"traffic_warnings": false, "traffic_hourly": int64(200), "traffic_daily": int64(2000), "traffic_monthly": int64(20),
 		})
 	}
 	product := tx["product"].(map[string]any)
@@ -376,7 +375,6 @@ func (m *mockRobot) advanceAddonOrder(tx map[string]any) {
 		m.put("ip", ip, map[string]any{
 			"ip": ip, "gateway": "203.0.113.1", "mask": int64(32), "broadcast": ip,
 			"server_ip": server["server_ip"], "server_number": number, "locked": false, "separate_mac": nil,
-			"traffic_warnings": false, "traffic_hourly": int64(200), "traffic_daily": int64(2000), "traffic_monthly": int64(20),
 		})
 		server["ip"] = append(server["ip"].([]any), ip)
 		tx["resources"] = []any{map[string]any{"type": "ip", "id": ip}}
@@ -385,7 +383,6 @@ func (m *mockRobot) advanceAddonOrder(tx map[string]any) {
 		m.put("subnet", subnet, map[string]any{
 			"ip": subnet, "mask": int64(29), "gateway": fmt.Sprintf("10.%d.0.1", n), "server_ip": server["server_ip"],
 			"server_number": number, "failover": tx["product"].(map[string]any)["type"] == "failover_subnet_ipv4", "locked": false,
-			"traffic_warnings": false, "traffic_hourly": int64(100), "traffic_daily": int64(500), "traffic_monthly": int64(2),
 		})
 		server["subnet"] = append(server["subnet"].([]any), map[string]any{"ip": subnet, "mask": "29"})
 		tx["resources"] = []any{map[string]any{"type": "subnet", "id": subnet}}

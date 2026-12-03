@@ -4,15 +4,20 @@ page_title: "hetznerrobot_subnet Resource - hetznerrobot"
 subcategory: ""
 description: |-
   An IPv4 or IPv6 subnet of a server, adopted to manage its traffic warnings. Subnets cannot be created here (order one with hetznerrobot_server_addon_order). Destroying the resource only forgets the subnet; cancel it with hetznerrobot_subnet_cancellation.
+  ~> Deprecated: Hetzner removes traffic warnings from the Robot webservice on 2027-01-12. They are the only setting of this resource, so it will be removed in the next breaking release: read the subnet with the hetznerrobot_subnet data source instead. Remove the resource block before upgrading to that release — that only forgets the subnet; the release without the resource cannot read it from state any more.
 ---
 
 # hetznerrobot_subnet (Resource)
 
 An IPv4 or IPv6 subnet of a server, adopted to manage its traffic warnings. Subnets cannot be created here (order one with `hetznerrobot_server_addon_order`). Destroying the resource only forgets the subnet; cancel it with `hetznerrobot_subnet_cancellation`.
 
+~> **Deprecated:** Hetzner removes traffic warnings from the Robot webservice on 2027-01-12. They are the only setting of this resource, so it will be removed in the next breaking release: read the subnet with the `hetznerrobot_subnet` data source instead. Remove the resource block before upgrading to that release — that only forgets the subnet; the release without the resource cannot read it from state any more.
+
 ## Example Usage
 
 ```terraform
+# Deprecated: Hetzner removes traffic warnings on 2027-01-12 — read the subnet
+# with the hetznerrobot_subnet data source instead.
 resource "hetznerrobot_subnet" "v6" {
   ip               = "2a01:4f8:111:4221::"
   traffic_warnings = true
@@ -29,10 +34,10 @@ resource "hetznerrobot_subnet" "v6" {
 
 ### Optional
 
-- `traffic_daily` (Number) Daily traffic limit in MB that triggers a warning.
-- `traffic_hourly` (Number) Hourly traffic limit in MB that triggers a warning.
-- `traffic_monthly` (Number) Monthly traffic limit in GB that triggers a warning.
-- `traffic_warnings` (Boolean) Whether Robot sends traffic warnings.
+- `traffic_daily` (Number, Deprecated) Daily traffic limit in MB that triggers a warning.
+- `traffic_hourly` (Number, Deprecated) Hourly traffic limit in MB that triggers a warning.
+- `traffic_monthly` (Number, Deprecated) Monthly traffic limit in GB that triggers a warning.
+- `traffic_warnings` (Boolean, Deprecated) Whether Robot sends traffic warnings.
 
 ### Read-Only
 

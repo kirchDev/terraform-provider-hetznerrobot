@@ -4,16 +4,21 @@ page_title: "hetznerrobot_ip Resource - hetznerrobot"
 subcategory: ""
 description: |-
   A single IPv4 address of a server, adopted to manage its traffic warnings. IPs cannot be created here (order one with hetznerrobot_server_addon_order). Destroying the resource only forgets the IP; cancel it with hetznerrobot_ip_cancellation. A server's IPv6 addresses are a /64 subnet: manage their traffic warnings with hetznerrobot_subnet.
+  ~> Deprecated: Hetzner removes traffic warnings from the Robot webservice on 2027-01-12. They are the only setting of this resource, so it will be removed in the next breaking release: read the IP with the hetznerrobot_ip data source instead. Remove the resource block before upgrading to that release — that only forgets the IP; the release without the resource cannot read it from state any more.
 ---
 
 # hetznerrobot_ip (Resource)
 
 A single IPv4 address of a server, adopted to manage its traffic warnings. IPs cannot be created here (order one with `hetznerrobot_server_addon_order`). Destroying the resource only forgets the IP; cancel it with `hetznerrobot_ip_cancellation`. A server's IPv6 addresses are a /64 subnet: manage their traffic warnings with `hetznerrobot_subnet`.
 
+~> **Deprecated:** Hetzner removes traffic warnings from the Robot webservice on 2027-01-12. They are the only setting of this resource, so it will be removed in the next breaking release: read the IP with the `hetznerrobot_ip` data source instead. Remove the resource block before upgrading to that release — that only forgets the IP; the release without the resource cannot read it from state any more.
+
 ## Example Usage
 
 ```terraform
 # Adopts an IP to manage its traffic warnings; destroying it only forgets it.
+# Deprecated: Hetzner removes traffic warnings on 2027-01-12 — read the IP with
+# the hetznerrobot_ip data source instead.
 resource "hetznerrobot_ip" "main" {
   ip               = "123.123.123.123"
   traffic_warnings = true
@@ -32,10 +37,10 @@ resource "hetznerrobot_ip" "main" {
 
 ### Optional
 
-- `traffic_daily` (Number) Daily traffic limit in MB that triggers a warning.
-- `traffic_hourly` (Number) Hourly traffic limit in MB that triggers a warning.
-- `traffic_monthly` (Number) Monthly traffic limit in GB that triggers a warning.
-- `traffic_warnings` (Boolean) Whether Robot sends traffic warnings.
+- `traffic_daily` (Number, Deprecated) Daily traffic limit in MB that triggers a warning.
+- `traffic_hourly` (Number, Deprecated) Hourly traffic limit in MB that triggers a warning.
+- `traffic_monthly` (Number, Deprecated) Monthly traffic limit in GB that triggers a warning.
+- `traffic_warnings` (Boolean, Deprecated) Whether Robot sends traffic warnings.
 
 ### Read-Only
 

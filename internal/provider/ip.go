@@ -204,10 +204,12 @@ func (r *ipResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 			"cancel it with `hetznerrobot_ip_cancellation`. A server's IPv6 addresses are a /64 subnet: manage their " +
 			"traffic warnings with `hetznerrobot_subnet`." +
 			trafficDeprecationNote("They are the only setting of this resource, so it will be removed in the next "+
-				"breaking release: read the IP with the `hetznerrobot_ip` data source instead. Removing the resource "+
-				"block only forgets the IP."),
+				"breaking release: read the IP with the `hetznerrobot_ip` data source instead. Remove the resource "+
+				"block before upgrading to that release — that only forgets the IP; the release without the resource "+
+				"cannot read it from state any more."),
 		DeprecationMessage: "Hetzner removes traffic warnings, the only setting of this resource, from the Robot webservice on " +
-			trafficCutoff + ". Use the hetznerrobot_ip data source instead; removing the resource block only forgets the IP.",
+			trafficCutoff + ". Use the hetznerrobot_ip data source instead, and remove the resource block before upgrading to the " +
+			"release that drops it — removing it only forgets the IP.",
 		Attributes: mergeAttrs(trafficAttrs(), map[string]schema.Attribute{
 			"ip":            reqStrNew("The IP address."),
 			"gateway":       stableStr("Gateway."),

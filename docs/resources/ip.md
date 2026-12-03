@@ -4,14 +4,14 @@ page_title: "hetznerrobot_ip Resource - hetznerrobot"
 subcategory: ""
 description: |-
   A single IPv4 address of a server, adopted to manage its traffic warnings. IPs cannot be created here (order one with hetznerrobot_server_addon_order). Destroying the resource only forgets the IP; cancel it with hetznerrobot_ip_cancellation. A server's IPv6 addresses are a /64 subnet: manage their traffic warnings with hetznerrobot_subnet.
-  ~> Deprecated: Hetzner removes traffic warnings from the Robot webservice on 2027-01-12. They are the only setting of this resource, so it will be removed in the next breaking release: read the IP with the hetznerrobot_ip data source instead. Removing the resource block only forgets the IP.
+  ~> Deprecated: Hetzner removes traffic warnings from the Robot webservice on 2027-01-12. They are the only setting of this resource, so it will be removed in the next breaking release: read the IP with the hetznerrobot_ip data source instead. Remove the resource block before upgrading to that release — that only forgets the IP; the release without the resource cannot read it from state any more.
 ---
 
 # hetznerrobot_ip (Resource)
 
 A single IPv4 address of a server, adopted to manage its traffic warnings. IPs cannot be created here (order one with `hetznerrobot_server_addon_order`). Destroying the resource only forgets the IP; cancel it with `hetznerrobot_ip_cancellation`. A server's IPv6 addresses are a /64 subnet: manage their traffic warnings with `hetznerrobot_subnet`.
 
-~> **Deprecated:** Hetzner removes traffic warnings from the Robot webservice on 2027-01-12. They are the only setting of this resource, so it will be removed in the next breaking release: read the IP with the `hetznerrobot_ip` data source instead. Removing the resource block only forgets the IP.
+~> **Deprecated:** Hetzner removes traffic warnings from the Robot webservice on 2027-01-12. They are the only setting of this resource, so it will be removed in the next breaking release: read the IP with the `hetznerrobot_ip` data source instead. Remove the resource block before upgrading to that release — that only forgets the IP; the release without the resource cannot read it from state any more.
 
 ## Example Usage
 

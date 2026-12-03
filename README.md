@@ -27,7 +27,7 @@ Your dedicated servers declared in HCL and reconciled by OpenTofu — not clicke
 > **Pre-1.0.** Most of the provider is verified against the live webservice; what could not or should not be tried on the test account — reinstalls, cancellations, failover, Storage Boxes and **all ordering** — is built from the official documentation and covered by mock tests only. See [Test status](#-test-status). Pin an exact version.
 
 > [!WARNING]
-> **Traffic warnings end on 12 January 2027.** Hetzner removes them from the Robot webservice, together with `POST /ip/{ip}` and `POST /subnet/{net-ip}`. The `hetznerrobot_ip` and `hetznerrobot_subnet` resources and every `traffic_*` attribute are deprecated and go in the next breaking release after that date — read IPs and subnets with the data sources of the same name.
+> **Traffic warnings end on 12 January 2027.** Hetzner removes them from the Robot webservice, together with `POST /ip/{ip}` and `POST /subnet/{net-ip}`. The `hetznerrobot_ip` and `hetznerrobot_subnet` resources and every `traffic_*` attribute are deprecated and go in the next breaking release after that date — read IPs and subnets with the data sources of the same name, and remove `hetznerrobot_ip` / `hetznerrobot_subnet` blocks **before** upgrading to that release (removing them only forgets the address; the release without them cannot read them from state).
 
 ## 📦 Install & run
 

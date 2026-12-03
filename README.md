@@ -26,6 +26,9 @@ Your dedicated servers declared in HCL and reconciled by OpenTofu — not clicke
 > [!IMPORTANT]
 > **Pre-1.0.** Most of the provider is verified against the live webservice; what could not or should not be tried on the test account — reinstalls, cancellations, failover, Storage Boxes and **all ordering** — is built from the official documentation and covered by mock tests only. See [Test status](#-test-status). Pin an exact version.
 
+> [!WARNING]
+> **Traffic warnings end on 12 January 2027.** Hetzner removes them from the Robot webservice, together with `POST /ip/{ip}` and `POST /subnet/{net-ip}`. The `hetznerrobot_ip` and `hetznerrobot_subnet` resources and every `traffic_*` attribute are deprecated and go in the next breaking release after that date — read IPs and subnets with the data sources of the same name.
+
 ## 📦 Install & run
 
 ```hcl
@@ -83,7 +86,7 @@ tofu plan
 <summary>Resources & data sources</summary>
 
 - **Servers** — `hetznerrobot_server` (adopt + rename), `hetznerrobot_server_cancellation`; data sources `hetznerrobot_server(s)`, `hetznerrobot_server_cancellation`.
-- **IPs & subnets** — `hetznerrobot_ip`, `hetznerrobot_subnet` (traffic warnings), `hetznerrobot_ip_mac`, `hetznerrobot_subnet_mac`, `hetznerrobot_ip_cancellation`, `hetznerrobot_subnet_cancellation`; data sources `hetznerrobot_ip(s)`, `hetznerrobot_subnet(s)`, `hetznerrobot_subnet_mac`, `…_ip_cancellation`, `…_subnet_cancellation`.
+- **IPs & subnets** — `hetznerrobot_ip`, `hetznerrobot_subnet` (traffic warnings — deprecated, Hetzner removes them on 2027-01-12), `hetznerrobot_ip_mac`, `hetznerrobot_subnet_mac`, `hetznerrobot_ip_cancellation`, `hetznerrobot_subnet_cancellation`; data sources `hetznerrobot_ip(s)`, `hetznerrobot_subnet(s)`, `hetznerrobot_subnet_mac`, `…_ip_cancellation`, `…_subnet_cancellation`.
 - **Failover & rDNS** — `hetznerrobot_failover`, `hetznerrobot_rdns`; data sources `hetznerrobot_failover(s)`, `hetznerrobot_rdns`, `hetznerrobot_rdns_entries`.
 - **Access & boot** — `hetznerrobot_ssh_key`, `hetznerrobot_boot_rescue`, `…_boot_linux`, `…_boot_vnc`, `…_boot_windows`, `hetznerrobot_server_reset`, `hetznerrobot_wake_on_lan`; data sources `hetznerrobot_ssh_key(s)`, `hetznerrobot_boot`, `hetznerrobot_reset(s)`.
 - **Firewall** — `hetznerrobot_firewall`, `hetznerrobot_firewall_template`; data sources `hetznerrobot_firewall`, `hetznerrobot_firewall_template(s)`.

@@ -50,7 +50,6 @@ func init() {
 			m.put("ip", ip.ip, map[string]any{
 				"ip": ip.ip, "gateway": "123.123.123.65", "mask": int64(26), "broadcast": "123.123.123.127",
 				"server_ip": ip.serverIP, "server_number": mustInt(ip.server), "locked": false, "separate_mac": nil,
-				"traffic_warnings": false, "traffic_hourly": int64(200), "traffic_daily": int64(2000), "traffic_monthly": int64(20),
 			})
 		}
 
@@ -65,7 +64,6 @@ func init() {
 			m.put("subnet", s.ip, map[string]any{
 				"ip": s.ip, "mask": s.mask, "gateway": s.gateway, "server_ip": s.serverIP,
 				"server_number": mustInt(s.server), "failover": false, "locked": false,
-				"traffic_warnings": false, "traffic_hourly": int64(100), "traffic_daily": int64(500), "traffic_monthly": int64(2),
 			})
 		}
 

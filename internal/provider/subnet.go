@@ -18,18 +18,7 @@ import (
 
 // ===================== subnet =====================
 
-var (
-	_ resource.Resource                = (*subnetResource)(nil)
-	_ resource.ResourceWithImportState = (*subnetResource)(nil)
-)
-
-// NewSubnetResource adopts a subnet and manages its traffic warnings.
-func NewSubnetResource() resource.Resource { return &subnetResource{} }
-
-type subnetResource struct{ resourceBase }
-
 type apiSubnet struct {
-	apiTraffic
 	IP           string            `json:"ip"`
 	Mask         client.FlexInt    `json:"mask"`
 	Gateway      client.FlexString `json:"gateway"`
@@ -40,7 +29,6 @@ type apiSubnet struct {
 }
 
 type subnetModel struct {
-	trafficSettings
 	IP           types.String `tfsdk:"ip"`
 	Mask         types.Int64  `tfsdk:"mask"`
 	Gateway      types.String `tfsdk:"gateway"`
@@ -51,7 +39,6 @@ type subnetModel struct {
 }
 
 func (m *subnetModel) fill(a apiSubnet) {
-	m.trafficSettings.fill(a.apiTraffic)
 	m.IP = types.StringValue(a.IP)
 	m.Mask = flexInt(a.Mask)
 	m.Gateway = flexStr(a.Gateway)
@@ -65,101 +52,6 @@ func subnetPath(ip string) string { return "/subnet/" + escape(ip) }
 
 func readSubnet(ctx context.Context, c *client.Client, ip string) (apiSubnet, error) {
 	return client.GetObject[apiSubnet](ctx, c, subnetPath(ip), "subnet", nil)
-}
-
-func (r *subnetResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_subnet"
-}
-
-func (r *subnetResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	resp.Schema = schema.Schema{
-		MarkdownDescription: "An IPv4 or IPv6 subnet of a server, adopted to manage its traffic warnings. Subnets cannot be " +
-			"created here (order one with `hetznerrobot_server_addon_order`). Destroying the resource only forgets the subnet; " +
-			"cancel it with `hetznerrobot_subnet_cancellation`." +
-			trafficDeprecationNote("They are the only setting of this resource, so it will be removed in the next "+
-				"breaking release: read the subnet with the `hetznerrobot_subnet` data source instead. Remove the "+
-				"resource block before upgrading to that release — that only forgets the subnet; the release without "+
-				"the resource cannot read it from state any more."),
-		DeprecationMessage: "Hetzner removes traffic warnings, the only setting of this resource, from the Robot webservice on " +
-			trafficCutoff + ". Use the hetznerrobot_subnet data source instead, and remove the resource block before upgrading to the " +
-			"release that drops it — removing it only forgets the subnet.",
-		Attributes: mergeAttrs(trafficAttrs(), map[string]schema.Attribute{
-			"ip":            reqStrNew("Net address of the subnet, e.g. `2a01:4f8:111:4221::`."),
-			"mask":          stableInt("Prefix length."),
-			"gateway":       stableStr("Gateway of the subnet."),
-			"server_ip":     computedStr("Main IP address of the server the subnet is routed to."),
-			"server_number": computedInt("Server the subnet belongs to."),
-			"failover":      computedBool("Whether the subnet is a failover subnet."),
-			"locked":        computedBool("Whether the subnet is locked."),
-		}),
-	}
-}
-
-func (r *subnetResource) apply(ctx context.Context, plan *subnetModel) error {
-	if plan.configured() {
-		if _, err := client.SendObject[apiSubnet](ctx, r.client, http.MethodPost, subnetPath(plan.IP.ValueString()), "subnet",
-			plan.form()); err != nil {
-			return err
-		}
-	}
-	got, err := readSubnet(ctx, r.client, plan.IP.ValueString())
-	if err != nil {
-		return err
-	}
-	plan.fill(got)
-	return nil
-}
-
-func (r *subnetResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan subnetModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if err := r.apply(ctx, &plan); err != nil {
-		resp.Diagnostics.AddError("Error updating subnet traffic warnings", err.Error())
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-}
-
-func (r *subnetResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state subnetModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	got, err := readSubnet(ctx, r.client, state.IP.ValueString())
-	if client.NotFound(err) {
-		resp.State.RemoveResource(ctx)
-		return
-	}
-	if err != nil {
-		resp.Diagnostics.AddError("Error reading subnet", err.Error())
-		return
-	}
-	state.fill(got)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func (r *subnetResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan subnetModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if err := r.apply(ctx, &plan); err != nil {
-		resp.Diagnostics.AddError("Error updating subnet traffic warnings", err.Error())
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-}
-
-// Delete only forgets the subnet; cancelling it is hetznerrobot_subnet_cancellation.
-func (r *subnetResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {}
-
-func (r *subnetResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	resource.ImportStatePassthroughID(ctx, path.Root("ip"), req, resp)
 }
 
 // ===================== separate MAC of a subnet =====================
@@ -296,7 +188,7 @@ func (r *subnetMACResource) ImportState(ctx context.Context, req resource.Import
 // ===================== data sources =====================
 
 func subnetDSAttrs() map[string]dschema.Attribute {
-	return mergeAttrs(trafficDSAttrs(), map[string]dschema.Attribute{
+	return map[string]dschema.Attribute{
 		"ip":            dsStr("Net address of the subnet."),
 		"mask":          dsInt("Prefix length."),
 		"gateway":       dsStr("Gateway of the subnet."),
@@ -304,7 +196,7 @@ func subnetDSAttrs() map[string]dschema.Attribute {
 		"server_number": dsInt("Server the subnet belongs to."),
 		"failover":      dsBool("Whether the subnet is a failover subnet."),
 		"locked":        dsBool("Whether the subnet is locked."),
-	})
+	}
 }
 
 // NewSubnetDataSource reads one subnet.

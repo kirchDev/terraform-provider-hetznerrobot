@@ -179,59 +179,32 @@ resource "hetznerrobot_server_cancellation" "s" {
 
 func TestAccMockIP(t *testing.T) {
 	m := newMockRobot(t)
-	cfg := func(daily int) string {
-		return fmt.Sprintf(`
-resource "hetznerrobot_ip" "extra" {
-  ip               = %q
-  traffic_warnings = true
-  traffic_hourly   = 300
-  traffic_daily    = %d
-}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(`
 resource "hetznerrobot_ip_mac" "extra" {
   ip = %q
 }
 data "hetznerrobot_ip" "extra" {
-  ip         = hetznerrobot_ip.extra.ip
+  ip         = hetznerrobot_ip_mac.extra.ip
   depends_on = [hetznerrobot_ip_mac.extra]
 }
 data "hetznerrobot_ips" "server1" {
   server_ip = %q
 }
-data "hetznerrobot_ips" "all" {}`, fxServer1IP2, daily, fxServer1IP2, fxServer1IP)
-	}
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
-		Steps: []resource.TestStep{
-			{
-				Config: cfg(3000),
+data "hetznerrobot_ips" "all" {}`, fxServer1IP2, fxServer1IP),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("hetznerrobot_ip.extra", "traffic_warnings", "true"),
-					resource.TestCheckResourceAttr("hetznerrobot_ip.extra", "traffic_hourly", "300"),
-					resource.TestCheckResourceAttr("hetznerrobot_ip.extra", "traffic_monthly", "20"),
-					resource.TestCheckResourceAttr("hetznerrobot_ip.extra", "server_number", "321"),
-					resource.TestCheckResourceAttr("hetznerrobot_ip.extra", "mask", "26"),
 					resource.TestCheckResourceAttr("hetznerrobot_ip_mac.extra", "mac", "00:50:56:00:4c:1f"),
 					resource.TestCheckResourceAttr("data.hetznerrobot_ip.extra", "separate_mac", "00:50:56:00:4c:1f"),
+					resource.TestCheckResourceAttr("data.hetznerrobot_ip.extra", "server_number", "321"),
+					resource.TestCheckResourceAttr("data.hetznerrobot_ip.extra", "mask", "26"),
 					resource.TestCheckResourceAttr("data.hetznerrobot_ip.extra", "broadcast", "123.123.123.127"),
+					resource.TestCheckNoResourceAttr("data.hetznerrobot_ip.extra", "traffic_warnings"),
 					resource.TestCheckResourceAttr("data.hetznerrobot_ips.server1", "ips.#", "2"),
 					resource.TestCheckResourceAttr("data.hetznerrobot_ips.all", "ips.#", "3"),
 				),
-			},
-			{
-				Config: cfg(4000),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("hetznerrobot_ip.extra", "traffic_daily", "4000"),
-					resource.TestCheckResourceAttr("hetznerrobot_ip.extra", "traffic_hourly", "300"),
-				),
-			},
-			{
-				ResourceName:                         "hetznerrobot_ip.extra",
-				ImportState:                          true,
-				ImportStateId:                        fxServer1IP2,
-				ImportStateVerify:                    true,
-				ImportStateVerifyIdentifierAttribute: "ip",
-				// Set by hetznerrobot_ip_mac after the IP was last read.
-				ImportStateVerifyIgnore: []string{"separate_mac"},
 			},
 			{
 				ResourceName:                         "hetznerrobot_ip_mac.extra",
@@ -242,12 +215,8 @@ data "hetznerrobot_ips" "all" {}`, fxServer1IP2, daily, fxServer1IP2, fxServer1I
 			},
 		},
 		CheckDestroy: func(_ *terraformState) error {
-			ip, _ := m.get("ip", fxServer1IP2)
-			if ip["separate_mac"] != nil {
+			if ip, _ := m.get("ip", fxServer1IP2); ip["separate_mac"] != nil {
 				return fmt.Errorf("separate MAC survived destroy")
-			}
-			if ip["traffic_daily"] != int64(4000) {
-				return fmt.Errorf("destroy must only forget the IP, got %v", ip)
 			}
 			return nil
 		},
@@ -312,18 +281,14 @@ data "hetznerrobot_ip_cancellation" "extra" {
 
 func TestAccMockSubnet(t *testing.T) {
 	m := newMockRobot(t)
-	cfg := func(mac string, monthly int) string {
+	cfg := func(mac string) string {
 		return fmt.Sprintf(`
-resource "hetznerrobot_subnet" "v6" {
-  ip              = %q
-  traffic_monthly = %d
-}
 resource "hetznerrobot_subnet_mac" "v6" {
-  ip  = hetznerrobot_subnet.v6.ip
+  ip  = %q
   mac = %q
 }
 data "hetznerrobot_subnet" "v6" {
-  ip = hetznerrobot_subnet.v6.ip
+  ip = hetznerrobot_subnet_mac.v6.ip
 }
 data "hetznerrobot_subnet_mac" "v6" {
   ip         = hetznerrobot_subnet_mac.v6.ip
@@ -331,17 +296,16 @@ data "hetznerrobot_subnet_mac" "v6" {
 data "hetznerrobot_subnets" "server1" {
   server_ip = %q
 }
-data "hetznerrobot_subnets" "all" {}`, fxServer1V6, monthly, mac, fxServer1IP)
+data "hetznerrobot_subnets" "all" {}`, fxServer1V6, mac, fxServer1IP)
 	}
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
 		Steps: []resource.TestStep{
 			{
-				Config: cfg(mockSecondMAC, 5),
+				Config: cfg(mockSecondMAC),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("hetznerrobot_subnet.v6", "traffic_monthly", "5"),
-					resource.TestCheckResourceAttr("hetznerrobot_subnet.v6", "traffic_warnings", "false"),
-					resource.TestCheckResourceAttr("hetznerrobot_subnet.v6", "mask", "64"),
+					resource.TestCheckResourceAttr("data.hetznerrobot_subnet.v6", "mask", "64"),
+					resource.TestCheckNoResourceAttr("data.hetznerrobot_subnet.v6", "traffic_warnings"),
 					resource.TestCheckResourceAttr("hetznerrobot_subnet_mac.v6", "mac", mockSecondMAC),
 					resource.TestCheckResourceAttr("hetznerrobot_subnet_mac.v6", "mask", "64"),
 					resource.TestCheckResourceAttr("hetznerrobot_subnet_mac.v6", "possible_mac.%", "2"),
@@ -353,25 +317,15 @@ data "hetznerrobot_subnets" "all" {}`, fxServer1V6, monthly, mac, fxServer1IP)
 				),
 			},
 			{
-				Config: cfg(mockMainMAC, 7),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("hetznerrobot_subnet.v6", "traffic_monthly", "7"),
-					resource.TestCheckResourceAttr("hetznerrobot_subnet_mac.v6", "mac", mockMainMAC),
-				),
+				Config: cfg(mockMainMAC),
+				Check:  resource.TestCheckResourceAttr("hetznerrobot_subnet_mac.v6", "mac", mockMainMAC),
 			},
 			{
-				Config:      cfg("00:00:00:00:00:01", 7),
+				Config:      cfg("00:00:00:00:00:01"),
 				ExpectError: regexp.MustCompile(`invalid: mac`),
 			},
 			{
-				Config: cfg(mockSecondMAC, 7),
-			},
-			{
-				ResourceName:                         "hetznerrobot_subnet.v6",
-				ImportState:                          true,
-				ImportStateId:                        fxServer1V6,
-				ImportStateVerify:                    true,
-				ImportStateVerifyIdentifierAttribute: "ip",
+				Config: cfg(mockSecondMAC),
 			},
 			{
 				ResourceName:                         "hetznerrobot_subnet_mac.v6",
@@ -384,9 +338,6 @@ data "hetznerrobot_subnets" "all" {}`, fxServer1V6, monthly, mac, fxServer1IP)
 		CheckDestroy: func(_ *terraformState) error {
 			if _, ok := m.get("subnet_mac", fxServer1V6); ok {
 				return fmt.Errorf("subnet MAC was not reset on destroy")
-			}
-			if s, _ := m.get("subnet", fxServer1V6); s["traffic_monthly"] != int64(7) {
-				return fmt.Errorf("destroy must only forget the subnet, got %v", s)
 			}
 			return nil
 		},

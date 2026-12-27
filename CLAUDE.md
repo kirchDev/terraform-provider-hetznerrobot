@@ -129,7 +129,7 @@ TF_CLI_CONFIG_FILE=/tmp/hetznerrobot.tfrc tofu -chdir=path/to/example plan
 ## AI & skills
 
 - **`.claude/settings.json`** ships a baseline permission policy — see _Permission policy_ below for the rules it follows. `.claude/settings.local.json` (per-machine overrides, typically `enabledMcpjsonServers`) is gitignored.
-- **`.tituskirch-skills.json`** configures the [TitusKirch skills](https://github.com/TitusKirch/skills) (commit, PR, issue, release, docs …) per repo. It is the runtime **config**, not an installer. Regenerate/reconcile it with the `tituskirch-skills-config` skill.
+- The [TitusKirch skills](https://github.com/TitusKirch/skills) use their defaults. Use `update-tituskirch-skills` to reconcile `.tituskirch-skills.json`.
 - **Installing the skills.** The bundle is installed via the skills.sh CLI (`pnpm dlx skills add TitusKirch/skills`), not vendored into the repo. `pnpm skills:update` refreshes project-scoped skills tracked in `skills-lock.json` (only present once a repo actually installs project skills).
 
 ## Permission policy
@@ -185,12 +185,11 @@ The default here is a **`dev` integration branch**: branch off `dev`, PR into `d
 
 It calls a central body that picks its own target: with a `stage` branch it promotes `dev` into `stage`, without one straight into `main`. The stub is therefore the same file whichever flow a repo is on.
 
-Going **main-only** is three edits, all of them removals:
+To use **main only**, remove the promotion workflow and the Dependabot target branch.
 
 ```bash
 rm .github/workflows/promotion-pr.yml
 # .github/dependabot.yml    — drop both `target-branch: 'dev'` lines
-# .tituskirch-skills.json   — set `pr.base` to "main"
 ```
 
 Nothing is vendored for this. A variant worth shipping as files is one that *adds* something — content that would otherwise be lost. A variant that only deletes has nothing to preserve, so it stays documented.

@@ -330,6 +330,25 @@ func (k addrCancellationKind) read(ctx context.Context, c *client.Client, ip str
 	return client.GetObject[apiCancellation](ctx, c, k.path(ip), "cancellation", nil)
 }
 
+// Robot documents IP_NOT_FOUND on both cancellation routes. If the subnet
+// route instead uses the detail endpoint's SUBNET_NOT_FOUND, verify there
+// before treating the cancellation as completed or its withdrawal as done.
+func (k addrCancellationKind) checkMissing(ctx context.Context, c *client.Client, ip string, err error) (bool, error) {
+	if client.NotFound(err, "IP_NOT_FOUND") {
+		return true, nil
+	}
+	if k.subnet && client.NotFound(err, "SUBNET_NOT_FOUND") {
+		_, detailErr := readSubnet(ctx, c, ip)
+		if client.NotFound(detailErr, "SUBNET_NOT_FOUND") {
+			return true, nil
+		}
+		if detailErr != nil {
+			return false, fmt.Errorf("%w (checking subnet: %w)", err, detailErr)
+		}
+	}
+	return false, err
+}
+
 // addrCancellationModel serves both resources; mask stays null for an IP.
 type addrCancellationModel struct {
 	IP                       types.String `tfsdk:"ip"`
@@ -447,8 +466,10 @@ func (r *addrCancellationResource) Read(ctx context.Context, req resource.ReadRe
 	if !ok {
 		return
 	}
-	got, err := r.kind.read(ctx, r.client, state.IP.ValueString())
-	if client.NotFound(err) {
+	ip := state.IP.ValueString()
+	got, err := r.kind.read(ctx, r.client, ip)
+	missing, err := r.kind.checkMissing(ctx, r.client, ip, err)
+	if missing {
 		// Gone after the cancellation took effect: done, not undone.
 		if !state.Cancelled.ValueBool() {
 			resp.State.RemoveResource(ctx)
@@ -475,8 +496,9 @@ func (r *addrCancellationResource) Delete(ctx context.Context, req resource.Dele
 	if !ok {
 		return
 	}
-	err := r.client.Send(ctx, http.MethodDelete, r.kind.path(state.IP.ValueString()), nil, nil)
-	if err != nil && !client.NotFound(err) {
+	ip := state.IP.ValueString()
+	err := r.client.Send(ctx, http.MethodDelete, r.kind.path(ip), nil, nil)
+	if _, err := r.kind.checkMissing(ctx, r.client, ip, err); err != nil {
 		resp.Diagnostics.AddError("Error withdrawing "+r.kind.what+" cancellation", err.Error())
 	}
 }

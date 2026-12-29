@@ -2,7 +2,10 @@ package provider
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
@@ -100,4 +103,102 @@ func readRawState(t *testing.T, srv tfprotov6.ProviderServer, kind, raw string) 
 		t.Fatal(err)
 	}
 	return resp
+}
+
+func hasDiagnostic(diags []*tfprotov6.Diagnostic, severity tfprotov6.DiagnosticSeverity, text string) bool {
+	for _, d := range diags {
+		if d.Severity == severity && strings.Contains(d.Detail, text) {
+			return true
+		}
+	}
+	return false
+}
+
+// Both cancellation endpoints document IP_NOT_FOUND. For a different code
+// seen on subnet detail reads, only that detail endpoint can confirm absence.
+func TestAddressCancellationMissing(t *testing.T) {
+	newMockRobot(t)
+	for _, tc := range []struct {
+		kind, code, detail string
+		status             int
+		gone               bool
+	}{
+		{"ip", "IP_NOT_FOUND", "", 404, true},
+		{"subnet", "IP_NOT_FOUND", "", 404, true},
+		{"subnet", "SUBNET_NOT_FOUND", "SUBNET_NOT_FOUND", 404, true},
+		{"subnet", "SUBNET_NOT_FOUND", "present", 404, false},
+		{"subnet", "SUBNET_NOT_FOUND", "DISPATCH_ERROR", 404, false},
+		{"ip", "SUBNET_NOT_FOUND", "", 404, false},
+		{"subnet", "NOT_FOUND", "", 404, false},
+		{"subnet", "DISPATCH_ERROR", "", 404, false},
+		{"subnet", "SUBNET_NOT_FOUND", "", 405, false},
+		{"ip", "IP_NOT_FOUND", "", 405, false},
+	} {
+		t.Run(fmt.Sprintf("%s/%d/%s/%s", tc.kind, tc.status, tc.code, tc.detail), func(t *testing.T) {
+			var reads, deletes, checks atomic.Int32
+			path := "/" + tc.kind + "/192.0.2.0"
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == path+"/cancellation" && (r.Method == "GET" || r.Method == "DELETE") {
+					if r.Method == "GET" {
+						reads.Add(1)
+					} else {
+						deletes.Add(1)
+					}
+					status, body := mockErr(tc.status, tc.code, "not found")
+					writeJSON(w, status, body)
+					return
+				}
+				if tc.detail == "" || r.URL.Path != path || r.Method != "GET" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(400)
+					return
+				}
+				checks.Add(1)
+				if tc.detail == "present" {
+					fmt.Fprint(w, `{"subnet":{"ip":"192.0.2.0","mask":29}}`)
+					return
+				}
+				status, body := mockErr(404, tc.detail, "not found")
+				writeJSON(w, status, body)
+			}))
+			defer api.Close()
+			t.Setenv("HETZNER_ROBOT_ENDPOINT", api.URL)
+			srv := mockProtocol(t)
+			kind := "hetznerrobot_" + tc.kind + "_cancellation"
+			const raw = `{"ip":"192.0.2.0","cancellation_date":"now","cancelled":true}`
+			read := readRawState(t, srv, kind, raw)
+			absent := &tfprotov6.DynamicValue{JSON: []byte("null")}
+			del, err := srv.ApplyResourceChange(t.Context(), &tfprotov6.ApplyResourceChangeRequest{
+				TypeName: kind, Config: absent, PriorState: &tfprotov6.DynamicValue{JSON: []byte(raw)}, PlannedState: absent,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, diags := range [][]*tfprotov6.Diagnostic{read.Diagnostics, del.Diagnostics} {
+				if tc.gone {
+					checkDiagnostics(t, diags)
+				} else if !hasDiagnostic(diags, tfprotov6.DiagnosticSeverityError, tc.code) ||
+					tc.detail == "DISPATCH_ERROR" && !hasDiagnostic(diags, tfprotov6.DiagnosticSeverityError, tc.detail) {
+					t.Errorf("lost API error for %s: %+v", tc.code, diags)
+				}
+			}
+			if tc.gone {
+				schema, err := srv.GetProviderSchema(t.Context(), &tfprotov6.GetProviderSchemaRequest{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				state, err := read.NewState.Unmarshal(schema.ResourceSchemas[kind].ValueType())
+				if err != nil || state.IsNull() {
+					t.Errorf("completed cancellation must remain in state: %v %v", state, err)
+				}
+			}
+			var wantChecks int32
+			if tc.detail != "" {
+				wantChecks = 2
+			}
+			if reads.Load() != 1 || deletes.Load() != 1 || checks.Load() != wantChecks {
+				t.Errorf("got %d reads, %d deletes and %d detail checks, want 1, 1, %d", reads.Load(), deletes.Load(), checks.Load(), wantChecks)
+			}
+		})
+	}
 }

@@ -2,11 +2,15 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	dschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -26,36 +30,43 @@ type trafficSettings struct {
 }
 
 type apiTraffic struct {
-	TrafficWarnings bool           `json:"traffic_warnings"`
+	TrafficWarnings *bool          `json:"traffic_warnings"`
 	TrafficHourly   client.FlexInt `json:"traffic_hourly"`
 	TrafficDaily    client.FlexInt `json:"traffic_daily"`
 	TrafficMonthly  client.FlexInt `json:"traffic_monthly"`
 }
 
 func (t *trafficSettings) fill(a apiTraffic) {
-	t.TrafficWarnings = types.BoolValue(a.TrafficWarnings)
+	t.TrafficWarnings = types.BoolPointerValue(a.TrafficWarnings)
 	t.TrafficHourly = flexInt(a.TrafficHourly)
 	t.TrafficDaily = flexInt(a.TrafficDaily)
 	t.TrafficMonthly = flexInt(a.TrafficMonthly)
 }
 
-// configured reports whether the plan holds any known traffic value.
-func (t trafficSettings) configured() bool {
-	for _, k := range []bool{
-		t.TrafficWarnings.IsNull() || t.TrafficWarnings.IsUnknown(),
-		t.TrafficHourly.IsNull() || t.TrafficHourly.IsUnknown(),
-		t.TrafficDaily.IsNull() || t.TrafficDaily.IsUnknown(),
-		t.TrafficMonthly.IsNull() || t.TrafficMonthly.IsUnknown(),
-	} {
-		if !k {
-			return true
-		}
+// A partial response still contains real values, including false and zero.
+// Read has no access to configuration. Clearing a missing, previously managed
+// field would plan a write to a retired setting on every refresh. A fresh
+// import and a data source have no history and leave the field null.
+func retainTrafficValue[T attr.Value](field string, value *T, prior T, kept *[]string) {
+	if (*value).IsNull() && !prior.IsNull() && !prior.IsUnknown() {
+		*value = prior
+		*kept = append(*kept, field)
 	}
-	return false
 }
 
-// form sends every known value, not only the changed one: the four belong
-// together, and the documentation does not promise that one alone is accepted.
+func (t *trafficSettings) retainHistory(prior trafficSettings, diags *diag.Diagnostics) {
+	var kept []string
+	retainTrafficValue("traffic_warnings", &t.TrafficWarnings, prior.TrafficWarnings, &kept)
+	retainTrafficValue("traffic_hourly", &t.TrafficHourly, prior.TrafficHourly, &kept)
+	retainTrafficValue("traffic_daily", &t.TrafficDaily, prior.TrafficDaily, &kept)
+	retainTrafficValue("traffic_monthly", &t.TrafficMonthly, prior.TrafficMonthly, &kept)
+	if len(kept) != 0 {
+		diags.AddWarning("Traffic warnings are no longer reported",
+			"Robot omitted "+strings.Join(kept, ", ")+". The retained values are historical. "+
+				"Switch to the corresponding data source and remove the resource block. This only forgets the address.")
+	}
+}
+
 func (t trafficSettings) form() url.Values {
 	f := url.Values{}
 	formBool(f, "traffic_warnings", t.TrafficWarnings)
@@ -64,6 +75,51 @@ func (t trafficSettings) form() url.Values {
 	formInt(f, "traffic_monthly", t.TrafficMonthly)
 	return f
 }
+
+func (a apiTraffic) reported() url.Values {
+	var current trafficSettings
+	current.fill(a)
+	return current.form()
+}
+
+// Send the still-supported settings together. An unchanged historical value
+// may survive in the plan via UseStateForUnknown but must never be posted.
+// Reject a new or changed unsupported setting before making any change.
+func (t trafficSettings) formFor(a apiTraffic, prior trafficSettings) (url.Values, error) {
+	form, live, old := t.form(), a.reported(), prior.form()
+	changed := false
+	for _, field := range trafficFields {
+		if !form.Has(field) {
+			continue
+		}
+		if live.Has(field) {
+			changed = changed || form.Get(field) != live.Get(field)
+			continue
+		}
+		if !old.Has(field) || form.Get(field) != old.Get(field) {
+			return nil, fmt.Errorf("this address no longer reports traffic warnings for %s. Remove the setting and read the address with the corresponding data source", field)
+		}
+		form.Del(field)
+	}
+	if !changed {
+		return nil, nil
+	}
+	return form, nil
+}
+
+// The endpoint may change between preflight and read-back. Do not silently
+// claim that an unconfirmed write succeeded or return an inconsistent state.
+func (a apiTraffic) checkApplied(sent url.Values) error {
+	live := a.reported()
+	for _, field := range trafficFields {
+		if sent.Has(field) && (!live.Has(field) || live.Get(field) != sent.Get(field)) {
+			return fmt.Errorf("could not confirm %s after applying traffic warnings. Check the current values in Robot and remove settings it no longer reports", field)
+		}
+	}
+	return nil
+}
+
+var trafficFields = []string{"traffic_warnings", "traffic_hourly", "traffic_daily", "traffic_monthly"}
 
 // Hetzner removes traffic limits and warnings from the Robot webservice on
 // 2027-01-12: POST /ip/{ip} and POST /subnet/{net-ip} go away, and the four
@@ -75,14 +131,20 @@ const (
 	trafficDeprecation = "Hetzner removes traffic warnings from the Robot webservice on " + trafficCutoff +
 		". Remove this argument from the configuration; it will be removed in the next breaking release."
 	trafficDSDeprecation = "Hetzner removes traffic warnings from the Robot webservice on " + trafficCutoff +
-		"; Robot stops returning this attribute then, and it will be removed in the next breaking release."
+		". The attribute is null when Robot omits it and will be removed in the next breaking release."
+	trafficDSNote = "\n\n~> Hetzner removes traffic warnings on " + trafficCutoff +
+		". Each deprecated `traffic_*` attribute is `null` when omitted by Robot."
 )
 
 // trafficDeprecationNote is the callout a schema description carries for the
 // shutdown, so the rendered docs show it as well as plan and apply.
 func trafficDeprecationNote(what string) string {
 	return "\n\n~> **Deprecated:** Hetzner removes traffic warnings from the Robot webservice on " + trafficCutoff +
-		". " + what
+		". Upgrade to this transition release before that date. If upgrading on or after the cutoff, remove " +
+		"the four `traffic_*` arguments before applying. An older release may already have stored `false` " +
+		"or `null` in place of the previous values. When a field disappears, this release keeps its last " +
+		"reported value in existing state with a warning. " +
+		"New or changed values for missing fields are rejected before any write. " + what
 }
 
 func trafficAttrs() map[string]schema.Attribute {
@@ -190,7 +252,11 @@ func (m *ipModel) fill(a apiIP) {
 func ipPath(ip string) string { return "/ip/" + escape(ip) }
 
 func readIP(ctx context.Context, c *client.Client, ip string) (apiIP, error) {
-	return client.GetObject[apiIP](ctx, c, ipPath(ip), "ip", nil)
+	got, err := client.GetObject[apiIP](ctx, c, ipPath(ip), "ip", nil)
+	if err == nil && got.IP == "" {
+		return got, fmt.Errorf("missing IP address in the Robot response for %q", ip)
+	}
+	return got, err
 }
 
 func (r *ipResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -223,16 +289,27 @@ func (r *ipResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 	}
 }
 
-func (r *ipResource) apply(ctx context.Context, plan *ipModel) error {
-	if plan.configured() {
-		if _, err := client.SendObject[apiIP](ctx, r.client, http.MethodPost, ipPath(plan.IP.ValueString()), "ip",
-			plan.form()); err != nil {
-			return err
-		}
-	}
-	got, err := readIP(ctx, r.client, plan.IP.ValueString())
+func (r *ipResource) apply(ctx context.Context, plan *ipModel, prior trafficSettings) error {
+	ip := plan.IP.ValueString()
+	got, err := readIP(ctx, r.client, ip)
 	if err != nil {
 		return err
+	}
+	form, err := plan.formFor(got.apiTraffic, prior)
+	if err != nil {
+		return err
+	}
+	if len(form) > 0 {
+		if _, err := client.SendObject[apiIP](ctx, r.client, http.MethodPost, ipPath(ip), "ip", form); err != nil {
+			return err
+		}
+		got, err = readIP(ctx, r.client, ip)
+		if err != nil {
+			return err
+		}
+		if err := got.checkApplied(form); err != nil {
+			return err
+		}
 	}
 	plan.fill(got)
 	return nil
@@ -244,7 +321,7 @@ func (r *ipResource) Create(ctx context.Context, req resource.CreateRequest, res
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.apply(ctx, &plan); err != nil {
+	if err := r.apply(ctx, &plan, trafficSettings{}); err != nil {
 		resp.Diagnostics.AddError("Error updating IP traffic warnings", err.Error())
 		return
 	}
@@ -266,20 +343,24 @@ func (r *ipResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		resp.Diagnostics.AddError("Error reading IP", err.Error())
 		return
 	}
+	prior := state.trafficSettings
 	state.fill(got)
+	state.retainHistory(prior, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
 func (r *ipResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan ipModel
+	var plan, state ipModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.apply(ctx, &plan); err != nil {
+	if err := r.apply(ctx, &plan, state.trafficSettings); err != nil {
 		resp.Diagnostics.AddError("Error updating IP traffic warnings", err.Error())
 		return
 	}
+	plan.retainHistory(state.trafficSettings, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -409,7 +490,7 @@ func (d *ipDataSource) Metadata(_ context.Context, req datasource.MetadataReques
 
 func (d *ipDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = dschema.Schema{
-		MarkdownDescription: "Reads one single IPv4 address of the account. IPv6 addresses are subnets — see `hetznerrobot_subnet`.",
+		MarkdownDescription: "Reads one single IPv4 address of the account. IPv6 addresses are subnets — see `hetznerrobot_subnet`." + trafficDSNote,
 		Attributes: with(ipBaseDSAttrs(), map[string]dschema.Attribute{
 			"ip":        dsRequiredStr("The IP address."),
 			"gateway":   dsStr("Gateway."),
@@ -450,7 +531,7 @@ func (d *ipsDataSource) Metadata(_ context.Context, req datasource.MetadataReque
 
 func (d *ipsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = dschema.Schema{
-		MarkdownDescription: "Lists the single IPv4 addresses of the account, or of one server. IPv6 addresses are subnets — see `hetznerrobot_subnets`.",
+		MarkdownDescription: "Lists the single IPv4 addresses of the account, or of one server. IPv6 addresses are subnets — see `hetznerrobot_subnets`." + trafficDSNote,
 		Attributes: map[string]dschema.Attribute{
 			"server_ip": dsOptionalStr("Main IP address of a server; only its IPs are listed."),
 			"ips":       dsList("The IP addresses.", ipBaseDSAttrs()),

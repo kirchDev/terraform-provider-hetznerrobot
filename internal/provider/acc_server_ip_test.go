@@ -3,6 +3,7 @@ package provider
 import (
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -529,4 +530,130 @@ resource "hetznerrobot_ip_cancellation" "ip" {
 			},
 		},
 	})
+}
+
+func TestAccMockTrafficRetirement(t *testing.T) {
+	m := newMockRobot(t)
+	const old = `
+resource "hetznerrobot_ip" "ip" {
+  ip = "123.123.123.125"
+  traffic_warnings = true
+  traffic_daily = 1234
+}
+resource "hetznerrobot_subnet" "net" {
+  ip = "178.63.123.120"
+  traffic_warnings = true
+  traffic_monthly = 42
+}`
+	const reads = `
+data "hetznerrobot_ip" "ip" { ip = "123.123.123.125" }
+data "hetznerrobot_subnet" "net" { ip = "178.63.123.120" }
+data "hetznerrobot_ips" "all" {}
+data "hetznerrobot_subnets" "all" {}`
+	const adopt = `
+resource "hetznerrobot_ip" "empty" { ip = "123.123.123.123" }
+resource "hetznerrobot_subnet" "empty" { ip = "2a01:4f8:111:4221::" }`
+	retire := func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		for _, kind := range []string{"ip", "subnet"} {
+			for _, row := range m.tables[kind] {
+				for _, field := range trafficFields {
+					delete(row, field)
+				}
+			}
+		}
+		m.requests = nil
+	}
+	checks := []resource.TestCheckFunc{
+		resource.TestCheckResourceAttr("hetznerrobot_ip.ip", "traffic_warnings", "true"),
+		resource.TestCheckResourceAttr("hetznerrobot_subnet.net", "traffic_monthly", "42"),
+		resource.TestCheckResourceAttr("data.hetznerrobot_ip.ip", "mask", "26"),
+	}
+	for addr, prefix := range map[string]string{
+		"data.hetznerrobot_ip.ip":       "",
+		"data.hetznerrobot_subnet.net":  "",
+		"data.hetznerrobot_ips.all":     "ips.0.",
+		"data.hetznerrobot_subnets.all": "subnets.0.",
+	} {
+		for _, field := range trafficFields {
+			checks = append(checks, resource.TestCheckNoResourceAttr(addr, prefix+field))
+		}
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{Config: old},
+			{PreConfig: retire, Config: old + reads, Check: resource.ComposeAggregateTestCheckFunc(checks...)},
+			{Config: old + reads, PlanOnly: true},
+			{Config: strings.ReplaceAll(old, "  traffic_warnings = true", "") + reads, PlanOnly: true},
+			{Config: strings.Replace(old, "1234", "1235", 1), ExpectError: regexp.MustCompile("no longer reports traffic warnings")},
+			{Config: strings.Replace(old, "42", "43", 1), ExpectError: regexp.MustCompile("no longer reports traffic warnings")},
+			{Config: adopt, Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckNoResourceAttr("hetznerrobot_ip.empty", "traffic_warnings"),
+				resource.TestCheckNoResourceAttr("hetznerrobot_subnet.empty", "traffic_monthly"),
+			)},
+			{ResourceName: "hetznerrobot_ip.empty", ImportState: true, ImportStateId: fxServer1IP, ImportStateVerify: true, ImportStateVerifyIdentifierAttribute: "ip"},
+			{ResourceName: "hetznerrobot_subnet.empty", ImportState: true, ImportStateId: fxServer1V6, ImportStateVerify: true, ImportStateVerifyIdentifierAttribute: "ip"},
+			{Config: old, ExpectError: regexp.MustCompile("no longer reports traffic warnings")},
+		},
+	})
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, req := range m.requests {
+		if !strings.HasPrefix(req, "GET ") {
+			t.Errorf("unexpected request after traffic retirement: %s", req)
+		}
+	}
+}
+
+// A partial rollout must not perpetually plan an update, send retired values
+// back to Robot, or prevent changes to fields that are still available.
+func TestAccMockTrafficPartialRetirement(t *testing.T) {
+	m := newMockRobot(t)
+	const old = `
+resource "hetznerrobot_ip" "ip" {
+  ip = "123.123.123.125"
+  traffic_warnings = true
+  traffic_daily = 1234
+}
+resource "hetznerrobot_subnet" "net" {
+  ip = "178.63.123.120"
+  traffic_warnings = true
+  traffic_monthly = 42
+}
+data "hetznerrobot_ip" "ip" { ip = "123.123.123.125" }
+data "hetznerrobot_subnet" "net" { ip = "178.63.123.120" }`
+	ip, _ := m.get("ip", fxServer1IP2)
+	subnet, _ := m.get("subnet", fxSubnetV4)
+	removeFields := func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		delete(ip, "traffic_daily")
+		delete(subnet, "traffic_monthly")
+		m.requests = nil
+	}
+	changed := strings.ReplaceAll(old, "traffic_warnings = true", "traffic_warnings = false")
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{Config: old},
+			{PreConfig: removeFields, Config: old, PlanOnly: true},
+			{Config: changed, Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("hetznerrobot_ip.ip", "traffic_daily", "1234"),
+				resource.TestCheckResourceAttr("hetznerrobot_subnet.net", "traffic_monthly", "42"),
+				resource.TestCheckResourceAttr("hetznerrobot_ip.ip", "traffic_warnings", "false"),
+				resource.TestCheckResourceAttr("hetznerrobot_subnet.net", "traffic_warnings", "false"),
+				resource.TestCheckNoResourceAttr("data.hetznerrobot_ip.ip", "traffic_daily"),
+				resource.TestCheckNoResourceAttr("data.hetznerrobot_subnet.net", "traffic_monthly"),
+			)},
+			{Config: changed, PlanOnly: true},
+			{Config: strings.Replace(changed, "1234", "1235", 1), ExpectError: regexp.MustCompile("traffic_daily")},
+			{Config: strings.Replace(changed, "42", "43", 1), ExpectError: regexp.MustCompile("traffic_monthly")},
+			{Config: strings.Replace(changed, "  traffic_daily = 1234", "", 1), PlanOnly: true},
+		},
+	})
+	if n := m.count("POST "); n != 2 || ip["traffic_daily"] != nil || subnet["traffic_monthly"] != nil {
+		t.Errorf("expected only the two supported changes, got %v, %v, %v", m.requests, ip, subnet)
+	}
 }

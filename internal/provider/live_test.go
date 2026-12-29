@@ -419,13 +419,16 @@ func TestLiveServerSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading main IP: %v", err)
 	}
+	if ip.TrafficWarnings == nil || !ip.TrafficHourly.Valid || !ip.TrafficDaily.Valid || !ip.TrafficMonthly.Valid {
+		t.Skip("Robot no longer reports a complete traffic configuration to restore")
+	}
 	// Whatever happens below, the server leaves this test as it came in.
 	t.Cleanup(func() {
 		if err := c.Send(ctx, http.MethodPost, "/server/"+server, url.Values{"server_name": {orig.ServerName}}, nil); err != nil {
 			t.Errorf("restoring the server name: %v", err)
 		}
 		f := url.Values{
-			"traffic_warnings": {client.Bool(ip.TrafficWarnings)},
+			"traffic_warnings": {client.Bool(*ip.TrafficWarnings)},
 			"traffic_hourly":   {fmt.Sprint(ip.TrafficHourly.Value)},
 			"traffic_daily":    {fmt.Sprint(ip.TrafficDaily.Value)},
 			"traffic_monthly":  {fmt.Sprint(ip.TrafficMonthly.Value)},
@@ -465,10 +468,10 @@ resource "hetznerrobot_boot_rescue" "r" {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
 		Steps: []resource.TestStep{
 			{
-				Config: cfg(orig.ServerName+"-tfacc", !ip.TrafficWarnings, true),
+				Config: cfg(orig.ServerName+"-tfacc", !*ip.TrafficWarnings, true),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("hetznerrobot_server.s", "server_name", orig.ServerName+"-tfacc"),
-					resource.TestCheckResourceAttr("hetznerrobot_ip.main", "traffic_warnings", fmt.Sprint(!ip.TrafficWarnings)),
+					resource.TestCheckResourceAttr("hetznerrobot_ip.main", "traffic_warnings", fmt.Sprint(!*ip.TrafficWarnings)),
 					resource.TestCheckResourceAttr("hetznerrobot_ip.main", "traffic_monthly", fmt.Sprint(ip.TrafficMonthly.Value+1)),
 					resource.TestCheckResourceAttr("hetznerrobot_boot_rescue.r", "active", "true"),
 					resource.TestCheckResourceAttrSet("hetznerrobot_boot_rescue.r", "password"),
@@ -485,13 +488,13 @@ resource "hetznerrobot_boot_rescue" "r" {
 				// Dropping the rescue resource deactivates it again.
 				Config: func() string {
 					// Back to the original monthly limit as well.
-					return strings.Replace(cfg(orig.ServerName, ip.TrafficWarnings, false),
+					return strings.Replace(cfg(orig.ServerName, *ip.TrafficWarnings, false),
 						fmt.Sprintf("traffic_monthly  = %d", ip.TrafficMonthly.Value+1),
 						fmt.Sprintf("traffic_monthly  = %d", ip.TrafficMonthly.Value), 1)
 				}(),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("hetznerrobot_server.s", "server_name", orig.ServerName),
-					resource.TestCheckResourceAttr("hetznerrobot_ip.main", "traffic_warnings", fmt.Sprint(ip.TrafficWarnings)),
+					resource.TestCheckResourceAttr("hetznerrobot_ip.main", "traffic_warnings", fmt.Sprint(*ip.TrafficWarnings)),
 				),
 			},
 		},

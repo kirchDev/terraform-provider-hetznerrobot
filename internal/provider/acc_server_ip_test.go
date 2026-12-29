@@ -104,6 +104,8 @@ data "hetznerrobot_server_cancellation" "a" {
 					resource.TestCheckResourceAttr("hetznerrobot_server_cancellation.a", "cancelled", "true"),
 					resource.TestCheckResourceAttr("hetznerrobot_server_cancellation.a", "effective_date", "2026-12-31"),
 					resource.TestCheckResourceAttr("hetznerrobot_server_cancellation.a", "server_name", "server1"),
+					resource.TestCheckResourceAttr("hetznerrobot_server_cancellation.a", "server_ipv6_net", fxServer1V6),
+					resource.TestCheckResourceAttr("data.hetznerrobot_server_cancellation.a", "server_ipv6_net", fxServer1V6),
 					resource.TestCheckResourceAttr("hetznerrobot_server_cancellation.b", "cancellation_date", "now"),
 					resource.TestCheckResourceAttr("hetznerrobot_server_cancellation.b", "effective_date", today),
 					resource.TestCheckResourceAttr("hetznerrobot_server_cancellation.b", "reservation_possible", "true"),

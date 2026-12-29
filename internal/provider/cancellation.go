@@ -50,10 +50,20 @@ type apiCancellation struct {
 	EarliestCancellationDate client.FlexString   `json:"earliest_cancellation_date"`
 	Cancelled                bool                `json:"cancelled"`
 	ReservationPossible      bool                `json:"reservation_possible"`
-	Reserved                 bool                `json:"reserved"`
+	Reserved                 *bool               `json:"reserved"`
+	Reservation              bool                `json:"reservation"`
 	CancellationDate         client.FlexString   `json:"cancellation_date"`
 	CancellationDateDash     client.FlexString   `json:"cancellation-date"`
 	CancellationReason       client.StringOrList `json:"cancellation_reason"`
+}
+
+// GET lists "reservation" in the field table. Its example and POST use
+// "reserved". Prefer an explicit value under the latter key, even false.
+func (c apiCancellation) reserved() bool {
+	if c.Reserved != nil {
+		return *c.Reserved
+	}
+	return c.Reservation
 }
 
 func (c apiCancellation) date() types.String {
@@ -95,6 +105,7 @@ type serverCancellationModel struct {
 	Reserved                 types.Bool   `tfsdk:"reserved"`
 	ReservationPossible      types.Bool   `tfsdk:"reservation_possible"`
 	ServerIP                 types.String `tfsdk:"server_ip"`
+	ServerIPv6Net            types.String `tfsdk:"server_ipv6_net"`
 	ServerName               types.String `tfsdk:"server_name"`
 }
 
@@ -111,15 +122,16 @@ func (m *serverCancellationModel) fill(c apiCancellation) {
 	}
 	// An import learns a reservation from `reserved`; without one, null and
 	// false mean the same, and null matches a configuration that leaves it out.
-	if importing && c.Reserved {
+	if importing && c.reserved() {
 		m.ReserveLocation = types.BoolValue(true)
 	}
 	m.EffectiveDate = c.date()
 	m.EarliestCancellationDate = flexStr(c.EarliestCancellationDate)
 	m.Cancelled = types.BoolValue(c.Cancelled)
-	m.Reserved = types.BoolValue(c.Reserved)
+	m.Reserved = types.BoolValue(c.reserved())
 	m.ReservationPossible = types.BoolValue(c.ReservationPossible)
 	m.ServerIP = flexStr(c.ServerIP)
+	m.ServerIPv6Net = flexStr(c.ServerIPv6Net)
 	m.ServerName = flexStr(c.ServerName)
 }
 
@@ -156,6 +168,7 @@ func (r *serverCancellationResource) Schema(_ context.Context, _ resource.Schema
 			"reserved":                   computedBool("Whether the location will be reserved after the cancellation."),
 			"reservation_possible":       computedBool("Whether the location can be reserved."),
 			"server_ip":                  computedStr("Main IP address of the server."),
+			"server_ipv6_net":            computedStr("Main IPv6 network of the server."),
 			"server_name":                computedStr("Name of the server."),
 		},
 	}
@@ -250,6 +263,7 @@ type serverCancellationDataSource struct{ dataSourceBase }
 type serverCancellationDSModel struct {
 	ServerNumber             types.Int64  `tfsdk:"server_number"`
 	ServerIP                 types.String `tfsdk:"server_ip"`
+	ServerIPv6Net            types.String `tfsdk:"server_ipv6_net"`
 	ServerName               types.String `tfsdk:"server_name"`
 	EarliestCancellationDate types.String `tfsdk:"earliest_cancellation_date"`
 	Cancelled                types.Bool   `tfsdk:"cancelled"`
@@ -271,6 +285,7 @@ func (d *serverCancellationDataSource) Schema(_ context.Context, _ datasource.Sc
 		Attributes: map[string]dschema.Attribute{
 			"server_number":              dsRequiredInt("Server number."),
 			"server_ip":                  dsStr("Main IP address of the server."),
+			"server_ipv6_net":            dsStr("Main IPv6 network of the server."),
 			"server_name":                dsStr("Name of the server."),
 			"earliest_cancellation_date": dsStr("Earliest possible cancellation date."),
 			"cancelled":                  dsBool("Whether a cancellation is active."),
@@ -295,11 +310,12 @@ func (d *serverCancellationDataSource) Read(ctx context.Context, req datasource.
 		return
 	}
 	cfg.ServerIP = flexStr(c.ServerIP)
+	cfg.ServerIPv6Net = flexStr(c.ServerIPv6Net)
 	cfg.ServerName = flexStr(c.ServerName)
 	cfg.EarliestCancellationDate = flexStr(c.EarliestCancellationDate)
 	cfg.Cancelled = types.BoolValue(c.Cancelled)
 	cfg.ReservationPossible = types.BoolValue(c.ReservationPossible)
-	cfg.Reserved = types.BoolValue(c.Reserved)
+	cfg.Reserved = types.BoolValue(c.reserved())
 	cfg.CancellationDate = c.date()
 	cfg.CancellationReasons = stringList(c.CancellationReason.Values())
 	cfg.CancellationReason = c.reason()

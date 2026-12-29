@@ -54,9 +54,10 @@ type Client struct {
 	// sbInterval spaces Storage Box writes; tests shrink it.
 	sbInterval time.Duration
 
-	mu           sync.Mutex
-	lastSBWrite  time.Time
-	vswitchLocks sync.Map // int64 -> chan struct{}, per configured client
+	mu              sync.Mutex
+	lastSBWrite     time.Time
+	vswitchLocks    sync.Map // int64 -> chan struct{}, per configured client
+	vswitchDetaches sync.Map // int64 -> map[int64]bool, guarded by LockVSwitch
 }
 
 // LockVSwitch serializes changes to one vSwitch through their asynchronous
@@ -71,6 +72,21 @@ func (c *Client) LockVSwitch(ctx context.Context, id int64) (func(), error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// SetVSwitchDetached records whether an individual membership was removed
+// by this client. The caller must hold the vSwitch lock.
+func (c *Client) SetVSwitchDetached(id, server int64, detached bool) {
+	v, _ := c.vswitchDetaches.LoadOrStore(id, map[int64]bool{})
+	v.(map[int64]bool)[server] = detached
+}
+
+// TakeVSwitchDetaches consumes the handover once, on the next parent update.
+// A refresh discards it. Only inspect the returned map under the vSwitch lock.
+func (c *Client) TakeVSwitchDetaches(id int64) map[int64]bool {
+	v, _ := c.vswitchDetaches.LoadAndDelete(id)
+	detached, _ := v.(map[int64]bool)
+	return detached
 }
 
 // New constructs a Client. An empty endpoint falls back to DefaultEndpoint.

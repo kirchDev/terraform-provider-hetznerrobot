@@ -127,7 +127,11 @@ In the full transition release, data sources and new imports return `null` for e
 
 ### Changing vSwitch membership management
 
-An explicit [`servers` set](docs/resources/vswitch.md) owns every attachment. An empty set detaches **all** members. Omit the argument when using [individual memberships](docs/resources/vswitch_server.md). The provider serializes writes per vSwitch within one configured client. Coordinate ownership across separate clients and workspaces.
+An explicit [`servers` set](docs/resources/vswitch.md) owns every attachment. An empty set detaches **all** members. Omit the argument when using [individual memberships](docs/resources/vswitch_server.md). Do not mix the two, even with `ignore_changes = [servers]`. That setting can carry the full set from state into the plan even when you omit `servers`.
+
+When updating an explicit set, the provider skips changes already reflected in Robot. If a join or removal conflicts with the plan, the vSwitch update stops before writing. This applies to both a direct `apply` and a saved plan. Review a new plan before retrying. It may now include detaching a server added elsewhere.
+
+**Switch owners in two steps to avoid an interruption.** The provider serializes changes to a vSwitch within one client. Provider configurations, including aliases, use separate clients and do not share locks or detach confirmations. Coordinate changes across workspaces.
 
 - **To individual memberships** — omit `servers` and apply. Then add the resource blocks and import each existing attachment as `<vswitch_id>/<server_number>` before the next apply.
 - **Back to a complete set** — leave `servers` omitted and replace each individual resource block with a [`removed` block](https://opentofu.org/docs/language/resources/syntax/) like the one below. Check that the plan only forgets the bindings and apply. Once they are out of state, remove the `removed` blocks and set `servers` to the complete desired set. Review the plan before applying again.
@@ -141,7 +145,9 @@ removed {
 }
 ```
 
-Deleting a membership block and setting `servers` in the same apply can disconnect the server. If the set looks unchanged, OpenTofu or Terraform can skip the parent update entirely. For a CLI without `removed` support, use its `state rm` command on the individual bindings after backing up state, while `servers` is still omitted.
+Deleting a membership block and setting `servers` in one apply can cause a conflict or leave a server disconnected until a second apply. Even a successful apply can skip the vSwitch update if the planned set looks unchanged.
+
+For a CLI without `removed` support, use its `state rm` command on the individual bindings after backing up state, while `servers` is still omitted.
 
 Robot permits 500 [detail reads](https://robot.hetzner.com/doc/webservice/en.html#get-vswitch-vswitch-id) per hour and 100 each for [attach](https://robot.hetzner.com/doc/webservice/en.html#post-vswitch-vswitch-id-server) and [detach](https://robot.hetzner.com/doc/webservice/en.html#delete-vswitch-vswitch-id-server). Every individual membership and the parent read the entire vSwitch on refresh. Preflight checks and polling add more calls. Prefer a single `servers` set for large groups when you own all attachments. If a join was accepted but readiness is uncertain, check Robot and refresh before relying on the connection or retrying. To block downstream actions until the connection is ready, use a [postcondition](https://opentofu.org/docs/language/expressions/custom-conditions/) on `self.status == "ready"`.
 

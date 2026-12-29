@@ -162,6 +162,7 @@ func (r *vswitchServerResource) Create(ctx context.Context, req resource.CreateR
 		return
 	}
 	defer unlock()
+	r.client.SetVSwitchDetached(plan.VSwitchID.ValueInt64(), plan.ServerNumber.ValueInt64(), false)
 	current, err := plan.lookup(ctx, r.client, true)
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading vSwitch membership", err.Error())
@@ -255,6 +256,8 @@ func (r *vswitchServerResource) Delete(ctx context.Context, req resource.DeleteR
 		return
 	}
 	defer unlock()
+	id, number := state.VSwitchID.ValueInt64(), state.ServerNumber.ValueInt64()
+	r.client.SetVSwitchDetached(id, number, false)
 	pending, diags := req.Private.GetKey(ctx, pendingJoin)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
@@ -276,7 +279,9 @@ func (r *vswitchServerResource) Delete(ctx context.Context, req resource.DeleteR
 	}
 	if err := state.wait(ctx, r.client, false); err != nil {
 		resp.Diagnostics.AddError("Error waiting for server to leave vSwitch", err.Error())
+		return
 	}
+	r.client.SetVSwitchDetached(id, number, true)
 }
 
 func (r *vswitchServerResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

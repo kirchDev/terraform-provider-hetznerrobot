@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -36,7 +37,11 @@ const vswitchTimeout = 10 * time.Minute
 
 const vswitchMembershipNote = "\n\n~> Use either an explicit `servers` set on `hetznerrobot_vswitch` " +
 	"or individual `hetznerrobot_vswitch_server` resources. An empty set detaches every server. " +
-	"Switching owners in one apply can disconnect servers even when the planned set looks unchanged.\n\n" +
+	"Do not mix the two, even with `ignore_changes = [servers]`. This can keep the full set in the plan " +
+	"even when you omit `servers`.\n\n" +
+	"Switch owners in two steps to avoid an interruption. Separate provider configurations, including aliases, " +
+	"use different clients and share neither locks nor detach confirmations. Switching in one apply can cause " +
+	"a conflict or leave a server disconnected until a second apply, even if the first succeeds.\n\n" +
 	"**To individual memberships** — omit `servers` and apply. Then add one resource per existing attachment " +
 	"and import each as `<vswitch_id>/<server_number>` before applying again.\n\n" +
 	"**Back to a complete set** — keep `servers` omitted and replace the membership resources with `removed` " +
@@ -326,10 +331,12 @@ func (r *vswitchResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			Validators:          []validator.Int64{int64validator.Between(4000, 4091)},
 		},
 		"servers": schema.SetAttribute{
-			MarkdownDescription: "Numbers of the servers attached to the vSwitch. Left out, the attached servers are not managed; " +
-				"`[]` detaches all of them. Omit this argument when using `hetznerrobot_vswitch_server` on the same vSwitch. " +
+			MarkdownDescription: "Server numbers to attach to the vSwitch. Omit `servers` to leave memberships unmanaged " +
+				"or to manage them with `hetznerrobot_vswitch_server`. An empty set (`[]`) detaches every server. " +
 				"To switch back, first forget individual bindings without destroying them in a separate apply. " +
-				"The provider waits for the full set to be `ready`.",
+				"During a direct apply or when applying a saved plan, conflicting membership changes stop " +
+				"the vSwitch update before it writes to Robot. " +
+				"Review a new plan before retrying. The provider waits for the full set to be `ready`.",
 			Optional:    true,
 			Computed:    true,
 			ElementType: types.Int64Type,
@@ -402,6 +409,7 @@ func (r *vswitchResource) Read(ctx context.Context, req resource.ReadRequest, re
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	r.client.TakeVSwitchDetaches(state.ID.ValueInt64())
 	got, err := readVSwitchDetail(ctx, r.client, state.ID.ValueInt64(), true)
 	if client.NotFound(err, "NOT_FOUND") {
 		resp.State.RemoveResource(ctx)
@@ -436,6 +444,9 @@ func (r *vswitchResource) Update(ctx context.Context, req resource.UpdateRequest
 		return
 	}
 	defer unlock()
+	// A membership resource can detach its server earlier in this apply.
+	// Only that confirmed removal can justify restoring an unchanged member.
+	detached := r.client.TakeVSwitchDetaches(id)
 	var numbers, keep, add, remove []int64
 	if plan.managesServers() {
 		// A separate membership can have been detached since refresh. Read
@@ -450,13 +461,24 @@ func (r *vswitchResource) Update(ctx context.Context, req resource.UpdateRequest
 			return
 		}
 		numbers = vswitchSetNumbers(ctx, plan.Servers, &resp.Diagnostics)
+		prior := vswitchSetNumbers(ctx, state.Servers, &resp.Diagnostics)
 		if resp.Diagnostics.HasError() {
 			return
+		}
+		// Only finish changes from the prior set to the planned set. A fresh
+		// read may show some of those changes already completed.
+		conflict := func(number int64, action string) {
+			resp.Diagnostics.AddError("vSwitch membership changed since planning", fmt.Sprintf(
+				"The plan did not include %s server %d on vSwitch %d. Review the current membership and create a new plan.", action, number, id))
 		}
 		want := make(map[int64]bool, len(numbers))
 		for _, n := range numbers {
 			want[n] = true
 			if current.members[n] == nil {
+				if _, attached := slices.BinarySearch(prior, n); attached && !detached[n] {
+					conflict(n, "reattaching")
+					return
+				}
 				add = append(add, n)
 			} else {
 				keep = append(keep, n)
@@ -467,7 +489,13 @@ func (r *vswitchResource) Update(ctx context.Context, req resource.UpdateRequest
 				remove = append(remove, n)
 			}
 		}
-		sort.Slice(remove, func(i, j int) bool { return remove[i] < remove[j] })
+		slices.Sort(remove)
+		for _, n := range remove {
+			if _, attached := slices.BinarySearch(prior, n); !attached {
+				conflict(n, "detaching")
+				return
+			}
+		}
 	}
 
 	if !plan.Name.Equal(state.Name) || !plan.VLAN.Equal(state.VLAN) {

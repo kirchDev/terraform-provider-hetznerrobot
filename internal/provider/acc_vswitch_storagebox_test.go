@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 )
 
 func TestAccMockVSwitch(t *testing.T) {
@@ -529,6 +531,60 @@ resource "hetznerrobot_vswitch_server" "member" {
   vswitch_id    = hetznerrobot_vswitch.parent.id
   server_number = 321
 }`
+
+// Simulate an external join between saving the plan and applying it.
+type joinAfterVSwitchPlan struct{ m *mockRobot }
+
+func (c joinAfterVSwitchPlan) CheckPlan(_ context.Context, _ plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	c.m.mu.Lock()
+	defer c.m.mu.Unlock()
+	rows := c.m.list("vswitch", nil)
+	if len(rows) != 1 {
+		resp.Error = fmt.Errorf("expected one vSwitch, got %d", len(rows))
+		return
+	}
+	v := rows[0]
+	v["server"] = append(v["server"].([]map[string]any), map[string]any{
+		"server_number": int64(421), "server_ip": fxServer2IP, "server_ipv6_net": fxServer2V6, "status": "ready",
+	})
+}
+
+func TestAccMockVSwitchSavedRename(t *testing.T) {
+	m := newMockRobot(t)
+	const addr = "hetznerrobot_vswitch.parent"
+	renamed := strings.Replace(vswitchWithSet, "shared", "renamed", 1)
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{Config: vswitchWithSet},
+			{
+				Config: renamed,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+					joinAfterVSwitchPlan{m},
+				}},
+				ExpectError: regexp.MustCompile("vSwitch membership changed since planning"),
+			},
+			// A fresh plan now includes the removal of 421.
+			{
+				PreConfig: func() {
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					rows := m.list("vswitch", nil)
+					if len(rows) != 1 || rows[0]["name"] != "shared" || len(rows[0]["server"].([]map[string]any)) != 2 {
+						t.Errorf("stale plan modified vSwitch: %+v", rows)
+					}
+				},
+				Config: renamed,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "name", "renamed"),
+					resource.TestCheckResourceAttr(addr, "servers.#", "1"),
+					resource.TestCheckTypeSetElemAttr(addr, "servers.*", "321"),
+				),
+			},
+		},
+	})
+}
 
 // A destructive one-step handover can detach the server between plan and
 // Update. When Update runs it must reconcile against the current membership.

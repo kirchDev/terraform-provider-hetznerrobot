@@ -145,6 +145,177 @@ func TestVSwitchUpdatePreflight(t *testing.T) {
 	}
 }
 
+// Apply a saved rename with a known prior set, planned set and live set.
+// A conflict must stop the rename as well as all membership writes.
+func TestVSwitchSavedPlanMembership(t *testing.T) {
+	for _, tc := range []struct {
+		name, prior, plan string
+		live              []int64
+		conflict          bool
+		membershipWrite   string
+	}{
+		{"external join", "[321]", "[321]", []int64{321, 421}, true, ""},
+		{"external detach", "[321,421]", "[321,421]", []int64{321}, true, ""},
+		{"clear with new member", "[321]", "[]", []int64{321, 421}, true, ""},
+		{"replace with unrelated join", "[321]", "[421]", []int64{321, 521}, true, ""},
+		{"planned join and external detach", "[321]", "[321,421]", []int64{421}, true, ""},
+		{"target already reached", "[321]", "[421]", []int64{421}, false, ""},
+		{"detach already done", "[321]", "[421]", nil, false, "POST"},
+		{"join already done", "[321]", "[421]", []int64{321, 421}, false, "DELETE"},
+		{"explicit clear", "[321,421]", "[]", []int64{321}, false, "DELETE"},
+		{"unmanaged", "[321]", "null", []int64{421}, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newMockRobot(t)
+			servers := []map[string]any{}
+			for _, number := range tc.live {
+				servers = append(servers, map[string]any{"server_number": number, "status": "ready"})
+			}
+			m.put("vswitch", "12", map[string]any{"id": int64(12), "name": "old", "vlan": int64(4000), "server": servers})
+			value := func(name, set string) *tfprotov6.DynamicValue {
+				return &tfprotov6.DynamicValue{JSON: fmt.Appendf(nil, `{"id":12,"name":%q,"vlan":4000,"servers":%s}`, name, set)}
+			}
+			plan := value("renamed", tc.plan)
+			resp, err := mockProtocol(t).ApplyResourceChange(t.Context(), &tfprotov6.ApplyResourceChangeRequest{
+				TypeName: "hetznerrobot_vswitch", Config: plan, PlannedState: plan, PriorState: value("old", tc.prior),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.conflict {
+				if !hasDiagnostic(resp.Diagnostics, tfprotov6.DiagnosticSeverityError, "new plan") {
+					t.Errorf("expected a conflict requiring a new plan, got %+v", resp.Diagnostics)
+				}
+				if len(m.requests) != 1 || m.requests[0] != "GET /vswitch/12" {
+					t.Errorf("expected a read without writes, got %v", m.requests)
+				}
+				return
+			}
+			checkDiagnostics(t, resp.Diagnostics)
+			var writes []string
+			for _, req := range m.requests {
+				if strings.HasSuffix(req, "/server") {
+					writes = append(writes, strings.Fields(req)[0])
+				}
+			}
+			if strings.Join(writes, ",") != tc.membershipWrite {
+				t.Errorf("expected membership write %q, got %v", tc.membershipWrite, m.requests)
+			}
+		})
+	}
+}
+
+// Only a confirmed detach by the same client can account for a missing
+// member during a handover. Never carry that exception into a later plan.
+func TestVSwitchHandoverScope(t *testing.T) {
+	const parent = "hetznerrobot_vswitch"
+	const member = "hetznerrobot_vswitch_server"
+	const prior = `{"id":12,"name":"old","vlan":4000,"servers":[321]}`
+	const plan = `{"id":12,"name":"renamed","vlan":4000,"servers":[321]}`
+	const key = `{"vswitch_id":12,"server_number":321}`
+	for _, scenario := range []string{
+		"already absent", "other client", "after refresh", "after rejoin", "after conflict",
+		"confirmed once", "other vSwitch", "second delete", "unconfirmed detach",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			m := newMockRobot(t)
+			set := func(numbers ...int64) {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				servers := []map[string]any{}
+				for _, n := range numbers {
+					servers = append(servers, map[string]any{"server_number": n, "status": "ready"})
+				}
+				m.put("vswitch", "12", map[string]any{"id": int64(12), "name": "old", "vlan": int64(4000), "server": servers})
+			}
+			if scenario == "unconfirmed detach" {
+				// Let Robot detach the server, then fail only the confirmation read.
+				var failed atomic.Bool
+				api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodGet && m.count("DELETE /vswitch/12/server") == 1 && !failed.Swap(true) {
+						status, body := mockErr(403, "RATE_LIMIT_EXCEEDED", "limit")
+						writeJSON(w, status, body)
+						return
+					}
+					m.ServeHTTP(w, r)
+				}))
+				defer api.Close()
+				t.Setenv("HETZNER_ROBOT_ENDPOINT", api.URL)
+			}
+			srv := mockProtocol(t)
+			apply := func(kind, before, after string) []*tfprotov6.Diagnostic {
+				t.Helper()
+				next := &tfprotov6.DynamicValue{JSON: []byte(after)}
+				resp, err := srv.ApplyResourceChange(t.Context(), &tfprotov6.ApplyResourceChangeRequest{
+					TypeName: kind, Config: next, PlannedState: next, PriorState: &tfprotov6.DynamicValue{JSON: []byte(before)},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return resp.Diagnostics
+			}
+			expectConflict := func(id, before, after string) {
+				t.Helper()
+				start := len(m.requests)
+				if !hasDiagnostic(apply(parent, before, after), tfprotov6.DiagnosticSeverityError, "new plan") {
+					t.Errorf("expected a conflict on vSwitch %s", id)
+				}
+				if got := m.requests[start:]; len(got) != 1 || got[0] != "GET /vswitch/"+id {
+					t.Errorf("unexpected requests on conflict: %v", got)
+				}
+			}
+			set(321)
+			if scenario == "already absent" {
+				set()
+			}
+			diags := apply(member, key, "null")
+			if scenario == "unconfirmed detach" {
+				if !hasDiagnostic(diags, tfprotov6.DiagnosticSeverityError, "RATE_LIMIT_EXCEEDED") {
+					t.Fatalf("expected a failed confirmation, got %+v", diags)
+				}
+			} else {
+				checkDiagnostics(t, diags)
+			}
+			switch scenario {
+			case "confirmed once", "other vSwitch":
+				if scenario == "other vSwitch" {
+					// The same server on another switch cannot use or consume the handover.
+					m.mu.Lock()
+					m.put("vswitch", "13", map[string]any{"id": int64(13), "name": "old", "vlan": int64(4001), "server": []map[string]any{}})
+					m.mu.Unlock()
+					expectConflict("13", `{"id":13,"name":"old","vlan":4001,"servers":[321]}`,
+						`{"id":13,"name":"renamed","vlan":4001,"servers":[321]}`)
+				}
+				checkDiagnostics(t, apply(parent, prior, plan))
+				m.mu.Lock()
+				v, _ := m.get("vswitch", "12")
+				servers := v["server"].([]map[string]any)
+				restored := v["name"] == "renamed" && len(servers) == 1 && servers[0]["server_number"] == int64(321)
+				m.mu.Unlock()
+				if !restored || m.count("DELETE /vswitch/12/server") != 1 || m.count("POST /vswitch/12/server") != 1 {
+					t.Fatalf("expected a rename and one reattachment of server 321, got %v", m.requests)
+				}
+				set() // A subsequent external removal must conflict.
+			case "second delete":
+				// Finding the server already absent invalidates the previous detach.
+				checkDiagnostics(t, apply(member, key, "null"))
+			case "other client":
+				srv = mockProtocol(t)
+			case "after refresh":
+				checkDiagnostics(t, readRawState(t, srv, parent, prior).Diagnostics)
+			case "after rejoin":
+				checkDiagnostics(t, apply(member, "null", key))
+				set()
+			case "after conflict":
+				set(421)
+				expectConflict("12", prior, plan)
+				set()
+			}
+			expectConflict("12", prior, plan)
+		})
+	}
+}
+
 func TestVSwitchServerJoinOutcome(t *testing.T) {
 	newMockRobot(t)
 	const kind = "hetznerrobot_vswitch_server"

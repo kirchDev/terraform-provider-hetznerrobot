@@ -75,7 +75,7 @@ func storageBoxSnapshotPath(boxID int64, name string) string {
 }
 
 func listStorageBoxSnapshots(ctx context.Context, c *client.Client, boxID int64) ([]apiStorageBoxSnapshot, error) {
-	return client.GetList[apiStorageBoxSnapshot](ctx, c, storageBoxPath(boxID)+"/snapshot", "snapshot", nil)
+	return listStorageBoxChildren(ctx, c, boxID, "snapshot", func(row apiStorageBoxSnapshot) string { return row.Name })
 }
 
 // findStorageBoxSnapshot reads one snapshot through the list — there is no
@@ -104,6 +104,7 @@ func (r *storageBoxSnapshotResource) Metadata(_ context.Context, req resource.Me
 
 func (r *storageBoxSnapshotResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
+		DeprecationMessage: storageBoxDeprecation,
 		MarkdownDescription: "A manual snapshot of a Storage Box, taken when the resource is created and deleted on destroy. " +
 			"Only the comment can change in place." + storageBoxNote,
 		Attributes: map[string]schema.Attribute{
@@ -167,12 +168,12 @@ func (r *storageBoxSnapshotResource) Read(ctx context.Context, req resource.Read
 	}
 	boxID := state.StorageBoxID.ValueInt64()
 	got, ok, err := findStorageBoxSnapshot(ctx, r.client, boxID, state.Name.ValueString())
-	if client.NotFound(err) || (err == nil && !ok) {
+	if err == nil && !ok {
 		resp.State.RemoveResource(ctx)
 		return
 	}
 	if err != nil {
-		resp.Diagnostics.AddError("Error reading Storage Box snapshot", err.Error())
+		resp.Diagnostics.AddError("Error reading Storage Box snapshot", storageBoxReadError(err))
 		return
 	}
 	state.fill(boxID, got)
@@ -211,7 +212,7 @@ func (r *storageBoxSnapshotResource) Delete(ctx context.Context, req resource.De
 		return
 	}
 	err := r.client.Send(ctx, http.MethodDelete, storageBoxSnapshotPath(state.StorageBoxID.ValueInt64(), state.Name.ValueString()), nil, nil)
-	if err != nil && !client.NotFound(err) {
+	if err != nil && !client.NotFound(err, "STORAGEBOX_NOT_FOUND", "SNAPSHOT_NOT_FOUND") {
 		resp.Diagnostics.AddError("Error deleting Storage Box snapshot", err.Error())
 	}
 }
@@ -247,7 +248,8 @@ func (d *storageBoxSnapshotsDataSource) Metadata(_ context.Context, req datasour
 
 func (d *storageBoxSnapshotsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = dschema.Schema{
-		MarkdownDescription: "Lists the snapshots of a Storage Box, manual and automatic." + storageBoxNote,
+		DeprecationMessage:  storageBoxDeprecation,
+		MarkdownDescription: "Lists the snapshots of a Storage Box, manual and automatic." + storageBoxListNote + storageBoxNote,
 		Attributes: map[string]dschema.Attribute{
 			"storagebox_id": dsRequiredInt("Storage Box to list."),
 			"snapshots": dsList("The snapshots.", map[string]dschema.Attribute{
@@ -272,7 +274,7 @@ func (d *storageBoxSnapshotsDataSource) Read(ctx context.Context, req datasource
 	boxID := cfg.StorageBoxID.ValueInt64()
 	list, err := listStorageBoxSnapshots(ctx, d.client, boxID)
 	if err != nil {
-		resp.Diagnostics.AddError("Error listing Storage Box snapshots", err.Error())
+		resp.Diagnostics.AddError("Error listing Storage Box snapshots", storageBoxReadError(err))
 		return
 	}
 	cfg.Snapshots = make([]storageBoxSnapshotModel, len(list))
@@ -372,6 +374,7 @@ func storageBoxScheduleAttr(desc string, lo, hi int64) schema.Int64Attribute {
 
 func (r *storageBoxSnapshotPlanResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
+		DeprecationMessage: storageBoxDeprecation,
 		MarkdownDescription: "The automatic snapshot plan of a Storage Box — every box has exactly one, so this resource adopts " +
 			"it; destroying it disables the plan. Times are in UTC; a schedule field left out matches every value " +
 			"(no `day_of_week` = every day)." + storageBoxNote,
@@ -462,12 +465,8 @@ func (r *storageBoxSnapshotPlanResource) Read(ctx context.Context, req resource.
 	}
 	boxID := state.StorageBoxID.ValueInt64()
 	got, err := readStorageBoxSnapshotPlan(ctx, r.client, boxID)
-	if client.NotFound(err) {
-		resp.State.RemoveResource(ctx)
-		return
-	}
 	if err != nil {
-		resp.Diagnostics.AddError("Error reading Storage Box snapshot plan", err.Error())
+		resp.Diagnostics.AddError("Error reading Storage Box snapshot plan", storageBoxReadError(err))
 		return
 	}
 	state.fill(boxID, got)
@@ -495,7 +494,7 @@ func (r *storageBoxSnapshotPlanResource) Delete(ctx context.Context, req resourc
 	}
 	err := r.client.Send(ctx, http.MethodPost, storageBoxSnapshotPlanPath(state.StorageBoxID.ValueInt64()),
 		url.Values{"status": {"disabled"}}, nil)
-	if err != nil && !client.NotFound(err) {
+	if err != nil && !client.NotFound(err, "STORAGEBOX_NOT_FOUND") {
 		resp.Diagnostics.AddError("Error disabling Storage Box snapshot plan", err.Error())
 	}
 }
@@ -522,6 +521,7 @@ func (d *storageBoxSnapshotPlanDataSource) Metadata(_ context.Context, req datas
 
 func (d *storageBoxSnapshotPlanDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = dschema.Schema{
+		DeprecationMessage:  storageBoxDeprecation,
 		MarkdownDescription: "Reads the automatic snapshot plan of a Storage Box. Times are in UTC." + storageBoxNote,
 		Attributes: map[string]dschema.Attribute{
 			"storagebox_id": dsRequiredInt("Storage Box to read."),
@@ -545,7 +545,7 @@ func (d *storageBoxSnapshotPlanDataSource) Read(ctx context.Context, req datasou
 	boxID := cfg.StorageBoxID.ValueInt64()
 	got, err := readStorageBoxSnapshotPlan(ctx, d.client, boxID)
 	if err != nil {
-		resp.Diagnostics.AddError("Error reading Storage Box snapshot plan", err.Error())
+		resp.Diagnostics.AddError("Error reading Storage Box snapshot plan", storageBoxReadError(err))
 		return
 	}
 	cfg.fill(boxID, got)

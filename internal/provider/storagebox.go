@@ -1,7 +1,9 @@
 package provider
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -17,11 +19,48 @@ import (
 	"github.com/kirchDev/terraform-provider-hetznerrobot/internal/client"
 )
 
-// storageBoxNote is appended to every Storage Box description: the Robot
-// endpoints only still serve the inclusive box of a dedicated server.
-const storageBoxNote = " Only the inclusive **BX10 (100 GB)** Storage Box of a dedicated server is still managed through Robot; " +
-	"every other Storage Box moved to the [Hetzner Console API](https://docs.hetzner.cloud/reference/hetzner#storage-boxes) " +
-	"(the `hcloud` provider). Every Storage Box write is limited to one request per 5 seconds, which the provider waits out."
+const storageBoxDeprecation = "Hetzner has deprecated the Robot Storage Box endpoints. Keep using Robot for the inclusive BX10 (100 GB) of a dedicated server. " +
+	"For other Storage Boxes use the Hetzner Console API or the hcloud provider."
+
+const storageBoxNote = "\n\n~> **Deprecated:** Hetzner now limits these Robot endpoints to the **inclusive BX10 (100 GB)** " +
+	"of a dedicated server. Keep that box in Robot. For standalone boxes, use the " +
+	"[Hetzner Console API](https://docs.hetzner.cloud/reference/hetzner#storage-boxes) or the `hcloud` provider. " +
+	"See the [Storage Box FAQ](https://docs.hetzner.com/storage/storage-box/faq/faq/) for the migration. " +
+	"If a standalone box or the parent of a managed object disappears from Robot, verify the migration in Console " +
+	"before removing the Robot binding from state. Robot limits Storage Box writes to one request per five seconds. " +
+	"The provider waits between writes."
+
+const storageBoxListNote = " A successful empty array means the box has no entries. " +
+	"An HTTP 404, a null response or an entry without an identifier is an error. " +
+	"Check access to the box before using this list to drive other resources."
+
+// A partial list must not make an existing snapshot or sub-account appear
+// deleted. Both data sources and resource refresh use the same validation.
+func listStorageBoxChildren[T any](ctx context.Context, c *client.Client, boxID int64, kind string, key func(T) string) ([]T, error) {
+	rows, err := client.GetList[T](ctx, c, storageBoxPath(boxID)+"/"+kind, kind, nil)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		id := key(row)
+		if id == "" || seen[id] {
+			return nil, fmt.Errorf("missing or duplicate %s identifier in the response for Storage Box %d", kind, boxID)
+		}
+		seen[id] = true
+	}
+	return rows, nil
+}
+
+// A standalone box can have moved to Console. Child objects have no product
+// in state and a missing parent is not proof of their deletion.
+func storageBoxReadError(err error) string {
+	if client.NotFound(err, "STORAGEBOX_NOT_FOUND") {
+		return err.Error() + ". Check access to the inclusive BX10 in Robot. For standalone boxes, verify the migration " +
+			"in Hetzner Console and move management there before removing the Robot binding from state."
+	}
+	return err.Error()
+}
 
 var (
 	_ resource.Resource                = (*storageBoxResource)(nil)
@@ -190,6 +229,7 @@ func (r *storageBoxResource) Metadata(_ context.Context, req resource.MetadataRe
 
 func (r *storageBoxResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
+		DeprecationMessage: storageBoxDeprecation,
 		MarkdownDescription: "The settings of an existing Storage Box. Robot cannot create one through the webservice, so this " +
 			"resource adopts the box by `id`; destroying it only removes it from state." + storageBoxNote,
 		Attributes: map[string]schema.Attribute{
@@ -232,7 +272,7 @@ func (r *storageBoxResource) Create(ctx context.Context, req resource.CreateRequ
 	}
 	box, err := readStorageBox(ctx, r.client, plan.ID.ValueInt64())
 	if err != nil {
-		resp.Diagnostics.AddError("Error reading Storage Box", err.Error())
+		resp.Diagnostics.AddError("Error reading Storage Box", storageBoxReadError(err))
 		return
 	}
 	var current storageBoxModel
@@ -253,12 +293,12 @@ func (r *storageBoxResource) Read(ctx context.Context, req resource.ReadRequest,
 		return
 	}
 	got, err := readStorageBox(ctx, r.client, state.ID.ValueInt64())
-	if client.NotFound(err) {
+	if client.NotFound(err, "STORAGEBOX_NOT_FOUND") && state.Product.ValueString() == "BX10" {
 		resp.State.RemoveResource(ctx)
 		return
 	}
 	if err != nil {
-		resp.Diagnostics.AddError("Error reading Storage Box", err.Error())
+		resp.Diagnostics.AddError("Error reading Storage Box", storageBoxReadError(err))
 		return
 	}
 	state.fill(got)
@@ -333,6 +373,7 @@ func (d *storageBoxDataSource) Metadata(_ context.Context, req datasource.Metada
 
 func (d *storageBoxDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = dschema.Schema{
+		DeprecationMessage:  storageBoxDeprecation,
 		MarkdownDescription: "Reads one Storage Box with its settings and usage." + storageBoxNote,
 		Attributes: with(storageBoxDSAttrs(), map[string]dschema.Attribute{
 			"id": dsRequiredInt("Storage Box id."),
@@ -348,7 +389,7 @@ func (d *storageBoxDataSource) Read(ctx context.Context, req datasource.ReadRequ
 	}
 	got, err := readStorageBox(ctx, d.client, cfg.ID.ValueInt64())
 	if err != nil {
-		resp.Diagnostics.AddError("Error reading Storage Box", err.Error())
+		resp.Diagnostics.AddError("Error reading Storage Box", storageBoxReadError(err))
 		return
 	}
 	cfg.fill(got)
@@ -383,6 +424,7 @@ func (d *storageBoxesDataSource) Metadata(_ context.Context, req datasource.Meta
 
 func (d *storageBoxesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = dschema.Schema{
+		DeprecationMessage: storageBoxDeprecation,
 		MarkdownDescription: "Lists the account's Storage Boxes, or those of one server. The list carries no settings or " +
 			"usage — read a single box with `hetznerrobot_storagebox` for those." + storageBoxNote,
 		Attributes: map[string]dschema.Attribute{
@@ -405,6 +447,45 @@ func (d *storageBoxesDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 	}
 }
 
+// The GET /storagebox table lists an array, but the linked_server example
+// wraps a single object. Accept that alternative only on the filtered read.
+func listStorageBoxes(ctx context.Context, c *client.Client, query url.Values) ([]apiStorageBox, error) {
+	if !query.Has("linked_server") {
+		return client.GetList[apiStorageBox](ctx, c, "/storagebox", "storagebox", nil)
+	}
+	raw, err := c.Do(ctx, http.MethodGet, "/storagebox", query, nil)
+	if client.NotFound(err, "STORAGEBOX_NOT_FOUND") {
+		return []apiStorageBox{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var boxes []apiStorageBox
+	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
+		var item struct {
+			Box *apiStorageBox `json:"storagebox"`
+		}
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil, err
+		}
+		if item.Box == nil {
+			return nil, fmt.Errorf("missing storagebox in the filtered Robot response")
+		}
+		boxes = []apiStorageBox{*item.Box}
+	} else {
+		boxes, err = client.UnwrapList[apiStorageBox](raw, "storagebox")
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, b := range boxes {
+		if b.ID <= 0 || !b.LinkedServer.Valid || strconv.FormatInt(b.LinkedServer.Value, 10) != query.Get("linked_server") {
+			return nil, fmt.Errorf("unexpected Storage Box in response for linked server %s", query.Get("linked_server"))
+		}
+	}
+	return boxes, nil
+}
+
 func (d *storageBoxesDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
 	var cfg storageBoxesModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
@@ -415,7 +496,7 @@ func (d *storageBoxesDataSource) Read(ctx context.Context, req datasource.ReadRe
 	if !cfg.LinkedServer.IsNull() {
 		query.Set("linked_server", strconv.FormatInt(cfg.LinkedServer.ValueInt64(), 10))
 	}
-	list, err := client.GetList[apiStorageBox](ctx, d.client, "/storagebox", "storagebox", query)
+	list, err := listStorageBoxes(ctx, d.client, query)
 	if err != nil {
 		resp.Diagnostics.AddError("Error listing Storage Boxes", err.Error())
 		return

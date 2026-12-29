@@ -105,6 +105,69 @@ func readRawState(t *testing.T, srv tfprotov6.ProviderServer, kind, raw string) 
 	return resp
 }
 
+// A missing Robot route, a migrated standalone box or an inaccessible parent
+// is not proof that the managed object was deleted. A known inclusive BX10
+// and a successful empty child list provide unambiguous counterexamples.
+func TestStorageBoxMissingState(t *testing.T) {
+	newMockRobot(t)
+	for _, code := range []string{"DISPATCH_ERROR", "NOT_FOUND", "STORAGEBOX_NOT_FOUND", "empty"} {
+		t.Run(code, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					t.Errorf("unexpected write: %s", r.Method)
+				}
+				if code == "empty" {
+					fmt.Fprint(w, "[]")
+					return
+				}
+				w.WriteHeader(404)
+				fmt.Fprintf(w, `{"error":{"status":404,"code":%q,"message":"missing"}}`, code)
+			}))
+			defer api.Close()
+			t.Setenv("HETZNER_ROBOT_ENDPOINT", api.URL)
+			srv := mockProtocol(t)
+			schema, err := srv.GetProviderSchema(t.Context(), &tfprotov6.GetProviderSchemaRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct {
+				kind, state     string
+				list, inclusive bool
+			}{
+				{"storagebox", `{"id":123456,"product":"BX11"}`, false, false},
+				{"storagebox", `{"id":123456,"product":"BX10"}`, false, true},
+				{"storagebox_snapshot", `{"storagebox_id":123456,"name":"snapshot1"}`, true, false},
+				{"storagebox_snapshot_plan", `{"storagebox_id":123456,"status":"enabled"}`, false, false},
+				{"storagebox_subaccount", `{"storagebox_id":123456,"username":"u12345-sub1"}`, true, false},
+			} {
+				if code == "empty" && !tc.list {
+					continue
+				}
+				kind := "hetznerrobot_" + tc.kind
+				resp := readRawState(t, srv, kind, tc.state)
+				if code == "empty" || (tc.inclusive && code == "STORAGEBOX_NOT_FOUND") {
+					checkDiagnostics(t, resp.Diagnostics)
+					state, err := resp.NewState.Unmarshal(schema.ResourceSchemas[kind].ValueType())
+					if err != nil || !state.IsNull() {
+						t.Errorf("%s should leave state: %v %v", kind, state, err)
+					}
+					continue
+				}
+				found := false
+				for _, d := range resp.Diagnostics {
+					if d.Severity == tfprotov6.DiagnosticSeverityError && strings.Contains(d.Detail, code) &&
+						(code != "STORAGEBOX_NOT_FOUND" || strings.Contains(d.Detail, "Console")) {
+						found = true
+					}
+				}
+				if !found {
+					t.Errorf("%s expected a diagnostic preserving %s for %s", kind, tc.state, code)
+				}
+			}
+		})
+	}
+}
+
 func hasDiagnostic(diags []*tfprotov6.Diagnostic, severity tfprotov6.DiagnosticSeverity, text string) bool {
 	for _, d := range diags {
 		if d.Severity == severity && strings.Contains(d.Detail, text) {
@@ -112,6 +175,81 @@ func hasDiagnostic(diags []*tfprotov6.Diagnostic, severity tfprotov6.DiagnosticS
 		}
 	}
 	return false
+}
+
+// These are the same child lists used by managed resources. A false empty
+// result could also destroy resources that use a data source in for_each.
+func TestStorageBoxChildLists(t *testing.T) {
+	newMockRobot(t)
+	for _, tc := range []struct {
+		name, body, cause string
+		status            int
+	}{
+		{"empty", "[]", "", 200},
+		{"null", "null", "array", 200},
+		{"missing key", "[{}]", "missing", 200},
+		{"duplicate key", `[{"name":"same","username":"same"},{"name":"same","username":"same"}]`, "duplicate", 200},
+		{"generic", "", "NOT_FOUND", 404},
+		{"missing parent", "", "STORAGEBOX_NOT_FOUND", 404},
+		{"missing route", "", "DISPATCH_ERROR", 404},
+		{"wrong method", "", "NOT_FOUND", 405},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || (r.URL.Path != "/storagebox/123456/snapshot" && r.URL.Path != "/storagebox/123456/subaccount") {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				if tc.status != 200 {
+					status, body := mockErr(tc.status, tc.cause, "missing")
+					writeJSON(w, status, body)
+					return
+				}
+				fmt.Fprint(w, tc.body)
+			}))
+			defer api.Close()
+			t.Setenv("HETZNER_ROBOT_ENDPOINT", api.URL)
+			srv := mockProtocol(t)
+			schema, err := srv.GetProviderSchema(t.Context(), &tfprotov6.GetProviderSchemaRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, child := range []struct{ list, kind, id string }{
+				{"snapshots", "snapshot", "name"},
+				{"subaccounts", "subaccount", "username"},
+			} {
+				kind := "hetznerrobot_storagebox_" + child.list
+				resp, err := srv.ReadDataSource(t.Context(), &tfprotov6.ReadDataSourceRequest{
+					TypeName: kind, Config: &tfprotov6.DynamicValue{JSON: []byte(`{"storagebox_id":123456}`)},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.cause != "" {
+					if !hasDiagnostic(resp.Diagnostics, tfprotov6.DiagnosticSeverityError, tc.cause) {
+						t.Errorf("%s lost %q: %+v", kind, tc.cause, resp.Diagnostics)
+					}
+					resource := readRawState(t, srv, "hetznerrobot_storagebox_"+child.kind, fmt.Sprintf(`{"storagebox_id":123456,%q:"existing"}`, child.id))
+					if !hasDiagnostic(resource.Diagnostics, tfprotov6.DiagnosticSeverityError, tc.cause) {
+						t.Errorf("missing resource diagnostic %q for %s", tc.cause, child.kind)
+					}
+					continue
+				}
+				checkDiagnostics(t, resp.Diagnostics)
+				state, err := resp.State.Unmarshal(schema.DataSourceSchemas[kind].ValueType())
+				if err != nil {
+					t.Fatal(err)
+				}
+				var attrs map[string]tftypes.Value
+				if err := state.As(&attrs); err != nil {
+					t.Fatal(err)
+				}
+				var rows []tftypes.Value
+				if attrs[child.list].IsNull() || attrs[child.list].As(&rows) != nil || len(rows) != 0 {
+					t.Errorf("%s expected an empty list in %v", kind, state)
+				}
+			}
+		})
+	}
 }
 
 // Both cancellation endpoints document IP_NOT_FOUND. For a different code

@@ -3,12 +3,15 @@
 page_title: "hetznerrobot_storageboxes Data Source - hetznerrobot"
 subcategory: ""
 description: |-
-  Lists the account's Storage Boxes, or those of one server. The list carries no settings or usage — read a single box with hetznerrobot_storagebox for those. Only the inclusive BX10 (100 GB) Storage Box of a dedicated server is still managed through Robot; every other Storage Box moved to the Hetzner Console API https://docs.hetzner.cloud/reference/hetzner#storage-boxes (the hcloud provider). Every Storage Box write is limited to one request per 5 seconds, which the provider waits out.
+  Lists the account's Storage Boxes, or those of one server. The list carries no settings or usage — read a single box with hetznerrobot_storagebox for those.
+  ~> Deprecated: Hetzner now limits these Robot endpoints to the inclusive BX10 (100 GB) of a dedicated server. Keep that box in Robot. For standalone boxes, use the Hetzner Console API https://docs.hetzner.cloud/reference/hetzner#storage-boxes or the hcloud provider. See the Storage Box FAQ https://docs.hetzner.com/storage/storage-box/faq/faq/ for the migration. If a standalone box or the parent of a managed object disappears from Robot, verify the migration in Console before removing the Robot binding from state. Robot limits Storage Box writes to one request per five seconds. The provider waits between writes.
 ---
 
 # hetznerrobot_storageboxes (Data Source)
 
-Lists the account's Storage Boxes, or those of one server. The list carries no settings or usage — read a single box with `hetznerrobot_storagebox` for those. Only the inclusive **BX10 (100 GB)** Storage Box of a dedicated server is still managed through Robot; every other Storage Box moved to the [Hetzner Console API](https://docs.hetzner.cloud/reference/hetzner#storage-boxes) (the `hcloud` provider). Every Storage Box write is limited to one request per 5 seconds, which the provider waits out.
+Lists the account's Storage Boxes, or those of one server. The list carries no settings or usage — read a single box with `hetznerrobot_storagebox` for those.
+
+~> **Deprecated:** Hetzner now limits these Robot endpoints to the **inclusive BX10 (100 GB)** of a dedicated server. Keep that box in Robot. For standalone boxes, use the [Hetzner Console API](https://docs.hetzner.cloud/reference/hetzner#storage-boxes) or the `hcloud` provider. See the [Storage Box FAQ](https://docs.hetzner.com/storage/storage-box/faq/faq/) for the migration. If a standalone box or the parent of a managed object disappears from Robot, verify the migration in Console before removing the Robot binding from state. Robot limits Storage Box writes to one request per five seconds. The provider waits between writes.
 
 ## Example Usage
 

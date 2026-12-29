@@ -3,12 +3,15 @@
 page_title: "hetznerrobot_storagebox_snapshot_plan Resource - hetznerrobot"
 subcategory: ""
 description: |-
-  The automatic snapshot plan of a Storage Box — every box has exactly one, so this resource adopts it; destroying it disables the plan. Times are in UTC; a schedule field left out matches every value (no day_of_week = every day). Only the inclusive BX10 (100 GB) Storage Box of a dedicated server is still managed through Robot; every other Storage Box moved to the Hetzner Console API https://docs.hetzner.cloud/reference/hetzner#storage-boxes (the hcloud provider). Every Storage Box write is limited to one request per 5 seconds, which the provider waits out.
+  The automatic snapshot plan of a Storage Box — every box has exactly one, so this resource adopts it; destroying it disables the plan. Times are in UTC; a schedule field left out matches every value (no day_of_week = every day).
+  ~> Deprecated: Hetzner now limits these Robot endpoints to the inclusive BX10 (100 GB) of a dedicated server. Keep that box in Robot. For standalone boxes, use the Hetzner Console API https://docs.hetzner.cloud/reference/hetzner#storage-boxes or the hcloud provider. See the Storage Box FAQ https://docs.hetzner.com/storage/storage-box/faq/faq/ for the migration. If a standalone box or the parent of a managed object disappears from Robot, verify the migration in Console before removing the Robot binding from state. Robot limits Storage Box writes to one request per five seconds. The provider waits between writes.
 ---
 
 # hetznerrobot_storagebox_snapshot_plan (Resource)
 
-The automatic snapshot plan of a Storage Box — every box has exactly one, so this resource adopts it; destroying it disables the plan. Times are in UTC; a schedule field left out matches every value (no `day_of_week` = every day). Only the inclusive **BX10 (100 GB)** Storage Box of a dedicated server is still managed through Robot; every other Storage Box moved to the [Hetzner Console API](https://docs.hetzner.cloud/reference/hetzner#storage-boxes) (the `hcloud` provider). Every Storage Box write is limited to one request per 5 seconds, which the provider waits out.
+The automatic snapshot plan of a Storage Box — every box has exactly one, so this resource adopts it; destroying it disables the plan. Times are in UTC; a schedule field left out matches every value (no `day_of_week` = every day).
+
+~> **Deprecated:** Hetzner now limits these Robot endpoints to the **inclusive BX10 (100 GB)** of a dedicated server. Keep that box in Robot. For standalone boxes, use the [Hetzner Console API](https://docs.hetzner.cloud/reference/hetzner#storage-boxes) or the `hcloud` provider. See the [Storage Box FAQ](https://docs.hetzner.com/storage/storage-box/faq/faq/) for the migration. If a standalone box or the parent of a managed object disappears from Robot, verify the migration in Console before removing the Robot binding from state. Robot limits Storage Box writes to one request per five seconds. The provider waits between writes.
 
 ## Example Usage
 

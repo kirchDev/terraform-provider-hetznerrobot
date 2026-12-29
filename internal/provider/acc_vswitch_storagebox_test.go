@@ -124,6 +124,7 @@ data "hetznerrobot_storagebox" "one" {
   id         = hetznerrobot_storagebox.b.id
 }
 data "hetznerrobot_storageboxes" "all" {}
+data "hetznerrobot_storageboxes" "server1" { linked_server = 321 }
 data "hetznerrobot_storageboxes" "server2" {
   linked_server = 421
 }`, name, samba, pw)
@@ -141,6 +142,9 @@ data "hetznerrobot_storageboxes" "server2" {
 					resource.TestCheckNoResourceAttr("hetznerrobot_storagebox.b", "password"),
 					resource.TestCheckResourceAttr("data.hetznerrobot_storagebox.one", "name", "backup"),
 					resource.TestCheckResourceAttr("data.hetznerrobot_storageboxes.all", "storageboxes.#", "1"),
+					resource.TestCheckResourceAttr("data.hetznerrobot_storageboxes.server1", "storageboxes.#", "1"),
+					resource.TestCheckResourceAttr("data.hetznerrobot_storageboxes.server1", "storageboxes.0.id", fxStorageBox),
+					resource.TestCheckResourceAttr("data.hetznerrobot_storageboxes.server1", "storageboxes.0.linked_server", "321"),
 					resource.TestCheckResourceAttr("data.hetznerrobot_storageboxes.server2", "storageboxes.#", "0"),
 				),
 			},

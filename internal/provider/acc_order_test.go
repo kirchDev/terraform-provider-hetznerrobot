@@ -413,3 +413,50 @@ resource "hetznerrobot_server_addon_order" "ip" {
 		},
 	})
 }
+
+// A transaction can expire between the import GET and the first refresh.
+// The imported product must never be replaced with a second paid order.
+func TestAccMockOrderExpiresDuringImport(t *testing.T) {
+	for _, tc := range []struct {
+		kind    string
+		product any
+		config  string
+	}{
+		{"server", "EX44", `resource "hetznerrobot_server_order" "o" {
+  product_id="EX44"
+  password="mock-password"
+}`},
+		{"server_market", mockMarketProduct, `resource "hetznerrobot_server_market_order" "o" {
+  product_id=2001002
+  password="mock-password"
+}`},
+		{"server_addon", "additional_ipv4", `resource "hetznerrobot_server_addon_order" "o" {
+  product_id="additional_ipv4"
+  server_number=321
+  reason="VM"
+}`},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			m := newMockRobot(t)
+			addr := "hetznerrobot_" + tc.kind + "_order.o"
+			m.put("order_tx", "B-expiring", map[string]any{
+				"id": "B-expiring", "_kind": tc.kind, "_polls": 0, "_expire_after_read": true, "date": "2026-10-12T12:00:00+02:00",
+				"status": "ready", "server_number": int64(321), "product": map[string]any{"id": tc.product},
+			})
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+				Steps: []resource.TestStep{
+					{Config: tc.config, ResourceName: addr, ImportState: true, ImportStateId: "B-expiring", ImportStatePersist: true},
+					{Config: tc.config, Check: resource.ComposeAggregateTestCheckFunc(
+						resource.TestCheckResourceAttr(addr, "product_id", fmt.Sprint(tc.product)),
+						resource.TestCheckResourceAttr(addr, "status", "ready"),
+						resource.TestCheckResourceAttr(addr, "transaction_id", "B-expiring"),
+						resource.TestCheckResourceAttr(addr, "server_number", "321"),
+					)},
+					{Config: tc.config, PlanOnly: true},
+				},
+				CheckDestroy: checkOrders(m, "/order/", 0),
+			})
+		})
+	}
+}

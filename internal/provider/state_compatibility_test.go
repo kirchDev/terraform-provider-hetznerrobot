@@ -108,6 +108,45 @@ func TestTrafficLegacyState(t *testing.T) {
 	}
 }
 
+func TestOrderImportRejectsMissingIdentity(t *testing.T) {
+	m := newMockRobot(t)
+	srv := mockProtocol(t)
+	for _, tc := range []struct {
+		kind, returnedID, product string
+		server                    any
+	}{
+		{"server", "B-other", "EX44", nil},
+		{"server", "B-mock", "", nil},
+		{"server_market", "B-mock", "bad", nil},
+		{"server_market", "B-mock", "0", nil},
+		{"server_addon", "B-mock", "additional_ipv4", nil},
+		{"server_addon", "B-mock", "", int64(321)},
+	} {
+		m.put("order_tx", "B-mock", map[string]any{
+			"id": tc.returnedID, "_kind": tc.kind, "_polls": 0, "status": "ready",
+			"server_number": tc.server, "product": map[string]any{"id": tc.product},
+		})
+		resp, err := srv.ImportResourceState(t.Context(), &tfprotov6.ImportResourceStateRequest{
+			TypeName: "hetznerrobot_" + tc.kind + "_order", ID: "B-mock",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rejected := false
+		for _, d := range resp.Diagnostics {
+			if d.Severity == tfprotov6.DiagnosticSeverityError && strings.HasPrefix(d.Summary, "Cannot import server") {
+				rejected = true
+			}
+		}
+		if !rejected || len(resp.ImportedResources) != 0 {
+			t.Errorf("incomplete order %+v was not rejected cleanly: %+v", tc, resp)
+		}
+	}
+	if m.count("POST ") != 0 {
+		t.Errorf("unexpected requests: %v", m.requests)
+	}
+}
+
 func readRawState(t *testing.T, srv tfprotov6.ProviderServer, kind, raw string) *tfprotov6.ReadResourceResponse {
 	t.Helper()
 	upgrade, err := srv.UpgradeResourceState(t.Context(), &tfprotov6.UpgradeResourceStateRequest{

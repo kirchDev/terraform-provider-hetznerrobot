@@ -133,16 +133,20 @@ func SendObject[T any](ctx context.Context, c *Client, method, path, key string,
 // GetList reads a collection wrapped as [{"<key>": {…}}, …]. The API answers an
 // empty collection with a 404, which comes back as an empty slice. A top-level
 // collection (/server, /storagebox) uses its own code for that ("No server
-// found" is SERVER_NOT_FOUND); below an entity only NOT_FOUND means empty —
-// STORAGEBOX_NOT_FOUND on /storagebox/1/snapshot is a missing parent and stays
-// an error.
+// found" is SERVER_NOT_FOUND). Storage Box child collections require an
+// array. No 404 there confirms the loss of a snapshot or sub-account.
 func GetList[T any](ctx context.Context, c *Client, path, key string, query url.Values) ([]T, error) {
 	raw, err := c.Do(ctx, http.MethodGet, path, query, nil)
-	if NotFound(err) && (strings.Count(path, "/") == 1 || HasCode(err, "NOT_FOUND")) {
+	if (!strings.HasPrefix(path, "/storagebox") && NotFound(err, "NOT_FOUND")) ||
+		(path == "/server" && NotFound(err, "SERVER_NOT_FOUND")) ||
+		(path == "/storagebox" && NotFound(err, "STORAGEBOX_NOT_FOUND")) {
 		return []T{}, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(path, "/storagebox/") && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, fmt.Errorf("expected a Storage Box %s array, got null", key)
 	}
 	return UnwrapList[T](raw, key)
 }
@@ -221,10 +225,18 @@ func (e *APIError) Error() string {
 	return b.String()
 }
 
-// NotFound reports whether err is a 404 from the API.
-func NotFound(err error) bool {
+// NotFound matches a 404 and, when supplied, one of the expected Robot codes.
+// A routing error or a missing parent must not look like a deleted resource.
+func NotFound(err error, codes ...string) bool {
 	var e *APIError
-	return errors.As(err, &e) && e.StatusCode == http.StatusNotFound
+	return errors.As(err, &e) && e.StatusCode == http.StatusNotFound && (len(codes) == 0 || HasCode(err, codes...))
+}
+
+// Conflict matches only the named 409 responses. Retryable busy states and
+// idempotent deletes must not mask other HTTP errors.
+func Conflict(err error, code string) bool {
+	var e *APIError
+	return errors.As(err, &e) && e.StatusCode == http.StatusConflict && e.Code == code
 }
 
 // HasCode reports whether err is an API error carrying one of codes.

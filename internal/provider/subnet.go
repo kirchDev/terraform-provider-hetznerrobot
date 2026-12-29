@@ -130,7 +130,7 @@ func (r *subnetResource) Read(ctx context.Context, req resource.ReadRequest, res
 		return
 	}
 	got, err := readSubnet(ctx, r.client, state.IP.ValueString())
-	if client.NotFound(err) {
+	if client.NotFound(err, "SUBNET_NOT_FOUND") {
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -252,7 +252,7 @@ func (r *subnetMACResource) Read(ctx context.Context, req resource.ReadRequest, 
 		return
 	}
 	got, err := client.GetObject[apiSubnetMAC](ctx, r.client, subnetMACPath(state.IP.ValueString()), "mac", nil)
-	if client.NotFound(err) {
+	if client.NotFound(err, "SUBNET_NOT_FOUND", "MAC_NOT_AVAILABLE") {
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -284,7 +284,7 @@ func (r *subnetMACResource) Delete(ctx context.Context, req resource.DeleteReque
 		return
 	}
 	err := r.client.Send(ctx, http.MethodDelete, subnetMACPath(state.IP.ValueString()), nil, nil)
-	if err != nil && !client.NotFound(err) {
+	if err != nil && !client.NotFound(err, "SUBNET_NOT_FOUND", "MAC_NOT_AVAILABLE") {
 		resp.Diagnostics.AddError("Error resetting subnet MAC address", err.Error())
 	}
 }

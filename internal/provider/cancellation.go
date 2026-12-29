@@ -187,7 +187,7 @@ func (r *serverCancellationResource) Read(ctx context.Context, req resource.Read
 		return
 	}
 	got, err := client.GetObject[apiCancellation](ctx, r.client, serverCancellationPath(state.ServerNumber.ValueInt64()), "cancellation", nil)
-	if client.NotFound(err) {
+	if client.NotFound(err, "SERVER_NOT_FOUND") {
 		// The server is gone — cancelled "now", or its date has passed. That is
 		// the cancellation done, not undone: removing it would plan a new one
 		// against a server that no longer exists.
@@ -228,7 +228,7 @@ func (r *serverCancellationResource) Delete(ctx context.Context, req resource.De
 		return
 	}
 	err := r.client.Send(ctx, http.MethodDelete, serverCancellationPath(state.ServerNumber.ValueInt64()), nil, nil)
-	if err != nil && !client.NotFound(err) {
+	if err != nil && !client.NotFound(err, "SERVER_NOT_FOUND") {
 		resp.Diagnostics.AddError("Error withdrawing server cancellation", err.Error())
 	}
 }

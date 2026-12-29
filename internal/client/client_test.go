@@ -217,3 +217,43 @@ func TestGetListParentMissing(t *testing.T) {
 		t.Errorf("missing parent should stay an error, got %v", err)
 	}
 }
+
+func TestListDispatchErrors(t *testing.T) {
+	for _, tc := range []struct {
+		path   string
+		status int
+		code   string
+		empty  bool
+	}{
+		{"/ip", 404, "NOT_FOUND", true},
+		{"/server", 404, "SERVER_NOT_FOUND", true},
+		{"/storagebox", 404, "STORAGEBOX_NOT_FOUND", true},
+		{"/storagebox/1/snapshot", 404, "NOT_FOUND", false},
+		{"/storagebox/1/subaccount", 404, "NOT_FOUND", false},
+		{"/subnet", 404, "DISPATCH_ERROR", false},
+		{"/server", 404, "", false},
+		{"/ip", 404, "SERVER_NOT_FOUND", false},
+		{"/ip", 405, "NOT_FOUND", false},
+		{"/order/server_addon/321/product", 404, "SERVER_NOT_FOUND", false},
+	} {
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			if tc.code != "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"status": tc.status, "code": tc.code}})
+			}
+		})
+		list, err := GetList[struct{}](t.Context(), c, tc.path, "item", nil)
+		if (err == nil) != tc.empty || tc.empty && (list == nil || len(list) != 0) {
+			t.Errorf("%+v: got %#v, %v", tc, list, err)
+		}
+	}
+}
+
+func TestRobotStatusAndCode(t *testing.T) {
+	for _, status := range []int{404, 405, 409} {
+		err := &APIError{StatusCode: status, Code: "VSWITCH_IN_PROCESS"}
+		if Conflict(err, "VSWITCH_IN_PROCESS") != (status == 409) || Conflict(err, "CONFLICT") || NotFound(err, "NOT_FOUND") {
+			t.Errorf("incorrect match for %v", err)
+		}
+	}
+}

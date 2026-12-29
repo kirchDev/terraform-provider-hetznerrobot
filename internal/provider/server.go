@@ -203,7 +203,7 @@ func (r *serverResource) Create(ctx context.Context, req resource.CreateRequest,
 	}
 	n := plan.ServerNumber.ValueInt64()
 	got, err := readServer(ctx, r.client, n)
-	if client.NotFound(err) {
+	if client.NotFound(err, "SERVER_NOT_FOUND") {
 		resp.Diagnostics.AddAttributeError(path.Root("server_number"), "Server not found",
 			fmt.Sprintf("The account has no server %d. This resource adopts an existing server; it cannot create one.", n))
 		return
@@ -233,7 +233,7 @@ func (r *serverResource) Read(ctx context.Context, req resource.ReadRequest, res
 		return
 	}
 	got, err := readServer(ctx, r.client, state.ServerNumber.ValueInt64())
-	if client.NotFound(err) {
+	if client.NotFound(err, "SERVER_NOT_FOUND") {
 		resp.State.RemoveResource(ctx)
 		return
 	}

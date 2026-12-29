@@ -258,7 +258,7 @@ func (r *ipResource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 		return
 	}
 	got, err := readIP(ctx, r.client, state.IP.ValueString())
-	if client.NotFound(err) {
+	if client.NotFound(err, "IP_NOT_FOUND") {
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -351,7 +351,7 @@ func (r *ipMACResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		return
 	}
 	got, err := client.GetObject[apiIPMAC](ctx, r.client, ipMACPath(state.IP.ValueString()), "mac", nil)
-	if client.NotFound(err) { // MAC_NOT_FOUND, MAC_NOT_AVAILABLE or IP_NOT_FOUND
+	if client.NotFound(err, "IP_NOT_FOUND", "MAC_NOT_FOUND", "MAC_NOT_AVAILABLE") { // MAC_NOT_FOUND, MAC_NOT_AVAILABLE or IP_NOT_FOUND
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -377,7 +377,7 @@ func (r *ipMACResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 		return
 	}
 	err := r.client.Send(ctx, http.MethodDelete, ipMACPath(state.IP.ValueString()), nil, nil)
-	if err != nil && !client.NotFound(err) && !client.HasCode(err, "MAC_NOT_FOUND") {
+	if err != nil && !client.NotFound(err, "IP_NOT_FOUND", "MAC_NOT_AVAILABLE") && !client.Conflict(err, "MAC_NOT_FOUND") {
 		resp.Diagnostics.AddError("Error removing separate MAC address", err.Error())
 	}
 }

@@ -261,10 +261,10 @@ func (r *bootResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	}
 	got, err := client.GetObject[apiBootConfig](ctx, r.client, bootPath(v.ServerNumber.ValueInt64(), r.kind.name), r.kind.name, nil)
 	switch {
-	case client.HasCode(err, "SERVER_NOT_FOUND"):
+	case client.NotFound(err, "SERVER_NOT_FOUND"):
 		resp.State.RemoveResource(ctx)
 		return
-	case client.HasCode(err, "BOOT_NOT_AVAILABLE"):
+	case client.NotFound(err, "BOOT_NOT_AVAILABLE"):
 		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("active"), false)...)
 		return
 	case err != nil:
@@ -298,7 +298,7 @@ func (r *bootResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 	}
 	p := bootPath(v.ServerNumber.ValueInt64(), r.kind.name)
 	got, err := client.GetObject[apiBootConfig](ctx, r.client, p, r.kind.name, nil)
-	if client.NotFound(err) {
+	if client.NotFound(err, "SERVER_NOT_FOUND", "BOOT_NOT_AVAILABLE") {
 		return
 	}
 	if err != nil {
@@ -308,7 +308,7 @@ func (r *bootResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 	if !got.Active {
 		return // already used up by a boot; nothing to deactivate
 	}
-	if err := r.client.Send(ctx, http.MethodDelete, p, nil, nil); err != nil && !client.NotFound(err) {
+	if err := r.client.Send(ctx, http.MethodDelete, p, nil, nil); err != nil && !client.NotFound(err, "SERVER_NOT_FOUND", "BOOT_NOT_AVAILABLE") {
 		resp.Diagnostics.AddError("Error deactivating "+r.kind.name+" boot configuration", err.Error())
 	}
 }

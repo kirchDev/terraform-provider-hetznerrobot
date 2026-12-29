@@ -1,5 +1,16 @@
 # Changelog
 
+# 0.3.0 (2026-12-29)
+
+## Features
+
+- expand Hetzner Robot coverage and preserve state through API retirements (#34, [9e6c396](https://github.com/kirchdev/terraform-provider-hetznerrobot/commit/9e6c3969541628874e578f45ba9ec8d26f3d8629)) [#123](https://github.com/kirchdev/terraform-provider-hetznerrobot/issues/123)
+
+## Bug Fixes
+
+- **deps:** build with Go 1.27.5 and update provider tooling (#32, [d37bded](https://github.com/kirchdev/terraform-provider-hetznerrobot/commit/d37bded91cf594a81c89c8d29f40215d459aaf66))
+- prevent unplanned vSwitch membership changes (#36, [e82b2d8](https://github.com/kirchdev/terraform-provider-hetznerrobot/commit/e82b2d8c8d095b260245b5c05a8125103bdfc645))
+
 ## [0.2.0](https://github.com/kirchDev/terraform-provider-hetznerrobot/compare/v0.1.1...v0.2.0) (2026-12-03)
 
 

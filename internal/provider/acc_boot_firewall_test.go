@@ -45,6 +45,12 @@ data "hetznerrobot_boot" "b" {
 					resource.TestCheckResourceAttr("hetznerrobot_boot_rescue.r", "server_ip", fxServer1IP),
 					resource.TestCheckResourceAttr("hetznerrobot_boot_rescue.r", "host_keys.#", "1"),
 					resource.TestCheckResourceAttr("data.hetznerrobot_boot.b", "rescue_active", "true"),
+					resource.TestCheckResourceAttr("data.hetznerrobot_boot.b", "server_ip", fxServer1IP),
+					resource.TestCheckResourceAttr("data.hetznerrobot_boot.b", "server_ipv6_net", fxServer1V6),
+					resource.TestCheckResourceAttr("data.hetznerrobot_boot.b", "rescue_authorized_keys.0", testBootKey),
+					resource.TestCheckResourceAttr("data.hetznerrobot_boot.b", "rescue_host_keys.0", "c1:e4:08:73:dd:f7:e9:d1:94:ab:e9:0f:28:b2:d2:ed"),
+					resource.TestCheckResourceAttr("data.hetznerrobot_boot.b", "linux_host_keys.#", "0"),
+					resource.TestCheckNoResourceAttr("data.hetznerrobot_boot.b", "password"),
 					// While active, Robot reports only the chosen system.
 					resource.TestCheckResourceAttr("data.hetznerrobot_boot.b", "rescue_os.#", "1"),
 					resource.TestCheckResourceAttr("data.hetznerrobot_boot.b", "linux_dists.#", "2"),
@@ -80,6 +86,8 @@ data "hetznerrobot_boot" "b" {
 					resource.TestCheckResourceAttr("hetznerrobot_boot_rescue.r", "active", "false"),
 					resource.TestCheckResourceAttrSet("hetznerrobot_boot_rescue.r", "password"),
 					resource.TestCheckResourceAttr("data.hetznerrobot_boot.b", "rescue_os.#", "2"),
+					resource.TestCheckResourceAttr("data.hetznerrobot_boot.b", "rescue_host_keys.#", "0"),
+					resource.TestCheckResourceAttr("data.hetznerrobot_boot.b", "rescue_authorized_keys.#", "0"),
 				),
 			},
 			{
@@ -102,12 +110,17 @@ data "hetznerrobot_boot" "b" {
 // the deactivation of a still pending one on destroy.
 func TestAccMockBootInstalls(t *testing.T) {
 	m := newMockRobot(t)
-	linux := `
+	linux := fmt.Sprintf(`
 resource "hetznerrobot_boot_linux" "l" {
   server_number = 321
   dist          = "Debian 12 base"
   lang          = "en"
-}`
+  authorized_keys = [%q]
+}
+data "hetznerrobot_boot" "linux" {
+  server_number = 321
+  depends_on    = [hetznerrobot_boot_linux.l]
+}`, testBootKey)
 	vnc := `
 resource "hetznerrobot_boot_vnc" "v" {
   server_number = 421
@@ -128,6 +141,8 @@ resource "hetznerrobot_boot_windows" "w" {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("hetznerrobot_boot_linux.l", "active", "true"),
 					resource.TestCheckResourceAttr("hetznerrobot_boot_linux.l", "host_keys.#", "1"),
+					resource.TestCheckResourceAttr("data.hetznerrobot_boot.linux", "linux_host_keys.#", "1"),
+					resource.TestCheckResourceAttr("data.hetznerrobot_boot.linux", "linux_authorized_keys.0", testBootKey),
 					resource.TestCheckResourceAttrSet("hetznerrobot_boot_vnc.v", "password"),
 				),
 			},

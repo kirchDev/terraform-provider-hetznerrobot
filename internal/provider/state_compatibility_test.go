@@ -59,6 +59,25 @@ func refreshLegacyState(t *testing.T, srv tfprotov6.ProviderServer, kind, raw st
 	return attrs, resp.Diagnostics
 }
 
+func TestRDNSLegacyState(t *testing.T) {
+	m := newMockRobot(t)
+	srv := mockProtocol(t)
+	for _, tc := range []struct {
+		extra string
+		want  bool
+	}{{"", true}, {`,"allow_overwrite":false`, false}} {
+		state, _ := refreshLegacyState(t, srv, "hetznerrobot_rdns", fmt.Sprintf(`{"ip":"123.123.123.123","ptr":"server1.example.com"%s}`, tc.extra))
+		if !state["allow_overwrite"].Equal(tftypes.NewValue(tftypes.Bool, tc.want)) ||
+			!state["ptr"].Equal(tftypes.NewValue(tftypes.String, "server1.example.com")) ||
+			!state["ip"].Equal(tftypes.NewValue(tftypes.String, fxServer1IP)) {
+			t.Errorf("unexpected refreshed rDNS state: %v", state)
+		}
+	}
+	if len(m.requests) != 2 || m.count("GET /rdns/") != 2 {
+		t.Errorf("unexpected requests: %v", m.requests)
+	}
+}
+
 func TestTrafficLegacyState(t *testing.T) {
 	m := newMockRobot(t)
 	srv := mockProtocol(t)

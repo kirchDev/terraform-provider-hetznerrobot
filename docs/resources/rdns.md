@@ -3,12 +3,12 @@
 page_title: "hetznerrobot_rdns Resource - hetznerrobot"
 subcategory: ""
 description: |-
-  The reverse DNS (PTR) entry of an IPv4 address or of an address inside an IPv6 subnet. Creating it overwrites an entry that already exists; destroying it deletes the entry.
+  The reverse DNS (PTR) entry of an IPv4 address or of an address inside an IPv6 subnet. By default creation overwrites an existing entry. Set allow_overwrite = false to fail if an entry already exists, then import it by IP if you want to manage it. Import and older state default to true. If you configured false, the first apply after import records that choice locally without changing the PTR unless you also change ptr. Destroy deletes the managed entry.
 ---
 
 # hetznerrobot_rdns (Resource)
 
-The reverse DNS (PTR) entry of an IPv4 address or of an address inside an IPv6 subnet. Creating it overwrites an entry that already exists; destroying it deletes the entry.
+The reverse DNS (PTR) entry of an IPv4 address or of an address inside an IPv6 subnet. By default creation overwrites an existing entry. Set `allow_overwrite = false` to fail if an entry already exists, then import it by IP if you want to manage it. Import and older state default to `true`. If you configured `false`, the first apply after import records that choice locally without changing the PTR unless you also change `ptr`. Destroy deletes the managed entry.
 
 ## Example Usage
 
@@ -20,8 +20,9 @@ resource "hetznerrobot_rdns" "main" {
 
 # Any address inside the server's IPv6 /64 can carry its own entry.
 resource "hetznerrobot_rdns" "v6" {
-  ip  = "${data.hetznerrobot_server.web.server_ipv6_net}1"
-  ptr = "web1.example.com"
+  ip              = "${data.hetznerrobot_server.web.server_ipv6_net}1"
+  ptr             = "web1.example.com"
+  allow_overwrite = false # Fail on a conflict. Import the existing PTR by IP to adopt it.
 }
 ```
 
@@ -32,6 +33,10 @@ resource "hetznerrobot_rdns" "v6" {
 
 - `ip` (String) IP address the entry belongs to.
 - `ptr` (String) PTR record, e.g. `server1.example.com`.
+
+### Optional
+
+- `allow_overwrite` (Boolean) Whether to overwrite an existing PTR on create. Defaults to `true` for compatibility. With `false`, Robot checks for conflicts atomically. Updating a managed PTR is always allowed. Changing this flag alone sends no write.
 
 ## Import
 

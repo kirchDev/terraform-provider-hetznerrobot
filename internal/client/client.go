@@ -11,7 +11,7 @@
 //   - Errors are {"error": {"status", "code", "message"}}; INVALID_INPUT adds
 //     "missing" and "invalid", RATE_LIMIT_EXCEEDED (a 403) "max_request" and
 //     "interval".
-//   - Some collections signal an empty result with a documented 404 code.
+//   - GetList treats 404 NOT_FOUND as an empty list outside /storagebox*.
 //     Storage Box snapshot and sub-account lists require an array even when empty.
 //   - Three failed logins block the calling IP for ten minutes, so a 401 is
 //     never retried.
@@ -145,9 +145,10 @@ func SendObject[T any](ctx context.Context, c *Client, method, path, key string,
 	return Unwrap[T](raw, key)
 }
 
-// GetList reads a collection wrapped as [{"<key>": {…}}, …]. Recognized empty
-// responses include SERVER_NOT_FOUND on /server and STORAGEBOX_NOT_FOUND on
-// /storagebox. For snapshots and sub-accounts, 200 [] is an empty list.
+// GetList reads a collection wrapped as [{"<key>": {…}}, …]. Outside /storagebox*,
+// a 404 with NOT_FOUND yields an empty list. The /server list also accepts
+// SERVER_NOT_FOUND. On /storagebox, only a 404 with STORAGEBOX_NOT_FOUND yields
+// an empty list. For snapshots and sub-accounts, 200 [] is an empty list.
 // A 404 on either child list is an error and cannot establish a migration.
 func GetList[T any](ctx context.Context, c *Client, path, key string, query url.Values) ([]T, error) {
 	raw, err := c.Do(ctx, http.MethodGet, path, query, nil)

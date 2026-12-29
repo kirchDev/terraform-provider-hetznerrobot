@@ -80,7 +80,7 @@ tofu plan
 - **🧭 Import everything** — by the natural key (`server_number`, IP, fingerprint, `<storagebox_id>/<name>`, transaction id).
 - **🎯 Only real changes** — Optional + Computed settings keep their live value when left out of the configuration.
 - **⏱️ Honours the limits** — Storage Box writes keep Robot's 5-second spacing. Failed logins and non-idempotent writes are never retried.
-- **Collection reads** — a 404 indicates an empty list only where Robot documents that response, such as `404 SERVER_NOT_FOUND` on `GET /server`. An empty Storage Box snapshot or sub-account list requires `200 []`.
+- **Collection reads** — outside Storage Boxes, the provider treats `404 NOT_FOUND` as an empty list. `GET /server` also accepts `404 SERVER_NOT_FOUND`. For `GET /storagebox`, a 404 means an empty list only with `STORAGEBOX_NOT_FOUND`. Empty snapshot and sub-account lists require `200 []`.
 - **🚀 OpenTofu & Terraform** — published as `kirchdev/hetznerrobot` on both registries.
 
 ## 🗺️ Coverage

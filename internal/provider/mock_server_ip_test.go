@@ -134,16 +134,6 @@ func init() {
 		}
 		return 200, wrap("ip", copyMap(ip))
 	})
-	route(http.MethodPost, `/ip/([^/]+)`, func(m *mockRobot, _ *http.Request, a []string, form url.Values) (int, any) {
-		ip, ok := m.get("ip", a[0])
-		if !ok {
-			return mockErr(404, "IP_NOT_FOUND", "No IP addresses found")
-		}
-		if code, body, bad := mockApplyTraffic(ip, form); bad {
-			return code, body
-		}
-		return 200, wrap("ip", copyMap(ip))
-	})
 
 	// --- separate MAC of a single IP ---
 	route(http.MethodGet, `/ip/([^/]+)/mac`, func(m *mockRobot, _ *http.Request, a []string, _ url.Values) (int, any) {
@@ -201,16 +191,6 @@ func init() {
 		s, ok := m.get("subnet", a[0])
 		if !ok {
 			return mockErr(404, "SUBNET_NOT_FOUND", "Subnet not found")
-		}
-		return 200, wrap("subnet", copyMap(s))
-	})
-	route(http.MethodPost, `/subnet/([^/]+)`, func(m *mockRobot, _ *http.Request, a []string, form url.Values) (int, any) {
-		s, ok := m.get("subnet", a[0])
-		if !ok {
-			return mockErr(404, "SUBNET_NOT_FOUND", "Subnet not found")
-		}
-		if code, body, bad := mockApplyTraffic(s, form); bad {
-			return code, body
 		}
 		return 200, wrap("subnet", copyMap(s))
 	})
@@ -374,21 +354,6 @@ func (m *mockRobot) addrCancellation(kind, ip string, form url.Values, revoke bo
 		out["mask"] = mockKey(e["mask"])
 	}
 	return 200, wrap("cancellation", out)
-}
-
-// mockApplyTraffic validates and applies the four traffic fields of an IP or a
-// subnet. bad reports an error answer.
-func mockApplyTraffic(e map[string]any, form url.Values) (int, any, bool) {
-	if len(form) == 0 {
-		code, body := mockInvalid("traffic_warnings", "traffic_hourly", "traffic_daily", "traffic_monthly")
-		return code, body, true
-	}
-	if key, ok := applyForm(e, form, "traffic_warnings", "traffic_hourly", "traffic_daily", "traffic_monthly"); !ok {
-		return 400, map[string]any{"error": map[string]any{
-			"status": 400, "code": "INVALID_INPUT", "message": "invalid input", "missing": nil, "invalid": []string{key},
-		}}, true
-	}
-	return 0, nil, false
 }
 
 // macIP finds a single IP whose MAC may be separated; a server's main IP may not.

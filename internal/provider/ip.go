@@ -15,135 +15,10 @@ import (
 	"github.com/kirchDev/terraform-provider-hetznerrobot/internal/client"
 )
 
-// --- traffic warnings, shared by single IPs and subnets ---
-
-// trafficSettings are the four writable fields of an IP and of a subnet.
-type trafficSettings struct {
-	TrafficWarnings types.Bool  `tfsdk:"traffic_warnings"`
-	TrafficHourly   types.Int64 `tfsdk:"traffic_hourly"`
-	TrafficDaily    types.Int64 `tfsdk:"traffic_daily"`
-	TrafficMonthly  types.Int64 `tfsdk:"traffic_monthly"`
-}
-
-type apiTraffic struct {
-	TrafficWarnings bool           `json:"traffic_warnings"`
-	TrafficHourly   client.FlexInt `json:"traffic_hourly"`
-	TrafficDaily    client.FlexInt `json:"traffic_daily"`
-	TrafficMonthly  client.FlexInt `json:"traffic_monthly"`
-}
-
-func (t *trafficSettings) fill(a apiTraffic) {
-	t.TrafficWarnings = types.BoolValue(a.TrafficWarnings)
-	t.TrafficHourly = flexInt(a.TrafficHourly)
-	t.TrafficDaily = flexInt(a.TrafficDaily)
-	t.TrafficMonthly = flexInt(a.TrafficMonthly)
-}
-
-// configured reports whether the plan holds any known traffic value.
-func (t trafficSettings) configured() bool {
-	for _, k := range []bool{
-		t.TrafficWarnings.IsNull() || t.TrafficWarnings.IsUnknown(),
-		t.TrafficHourly.IsNull() || t.TrafficHourly.IsUnknown(),
-		t.TrafficDaily.IsNull() || t.TrafficDaily.IsUnknown(),
-		t.TrafficMonthly.IsNull() || t.TrafficMonthly.IsUnknown(),
-	} {
-		if !k {
-			return true
-		}
-	}
-	return false
-}
-
-// form sends every known value, not only the changed one: the four belong
-// together, and the documentation does not promise that one alone is accepted.
-func (t trafficSettings) form() url.Values {
-	f := url.Values{}
-	formBool(f, "traffic_warnings", t.TrafficWarnings)
-	formInt(f, "traffic_hourly", t.TrafficHourly)
-	formInt(f, "traffic_daily", t.TrafficDaily)
-	formInt(f, "traffic_monthly", t.TrafficMonthly)
-	return f
-}
-
-// Hetzner removes traffic limits and warnings from the Robot webservice on
-// 2027-01-12: POST /ip/{ip} and POST /subnet/{net-ip} go away, and the four
-// fields disappear from every IP and subnet response. Until then they keep
-// working; the messages below warn whoever still sets or reads them.
-const (
-	trafficCutoff = "2027-01-12"
-
-	trafficDeprecation = "Hetzner removes traffic warnings from the Robot webservice on " + trafficCutoff +
-		". Remove this argument from the configuration; it will be removed in the next breaking release."
-	trafficDSDeprecation = "Hetzner removes traffic warnings from the Robot webservice on " + trafficCutoff +
-		"; Robot stops returning this attribute then, and it will be removed in the next breaking release."
-)
-
-// trafficDeprecationNote is the callout a schema description carries for the
-// shutdown, so the rendered docs show it as well as plan and apply.
-func trafficDeprecationNote(what string) string {
-	return "\n\n~> **Deprecated:** Hetzner removes traffic warnings from the Robot webservice on " + trafficCutoff +
-		". " + what
-}
-
-func trafficAttrs() map[string]schema.Attribute {
-	warnings := optBool("Whether Robot sends traffic warnings.")
-	hourly := optInt("Hourly traffic limit in MB that triggers a warning.")
-	daily := optInt("Daily traffic limit in MB that triggers a warning.")
-	monthly := optInt("Monthly traffic limit in GB that triggers a warning.")
-	warnings.DeprecationMessage = trafficDeprecation
-	hourly.DeprecationMessage = trafficDeprecation
-	daily.DeprecationMessage = trafficDeprecation
-	monthly.DeprecationMessage = trafficDeprecation
-	return map[string]schema.Attribute{
-		"traffic_warnings": warnings,
-		"traffic_hourly":   hourly,
-		"traffic_daily":    daily,
-		"traffic_monthly":  monthly,
-	}
-}
-
-func trafficDSAttrs() map[string]dschema.Attribute {
-	warnings := dsBool("Whether Robot sends traffic warnings.")
-	hourly := dsInt("Hourly traffic limit in MB.")
-	daily := dsInt("Daily traffic limit in MB.")
-	monthly := dsInt("Monthly traffic limit in GB.")
-	warnings.DeprecationMessage = trafficDSDeprecation
-	hourly.DeprecationMessage = trafficDSDeprecation
-	daily.DeprecationMessage = trafficDSDeprecation
-	monthly.DeprecationMessage = trafficDSDeprecation
-	return map[string]dschema.Attribute{
-		"traffic_warnings": warnings,
-		"traffic_hourly":   hourly,
-		"traffic_daily":    daily,
-		"traffic_monthly":  monthly,
-	}
-}
-
-func mergeAttrs[T any](maps ...map[string]T) map[string]T {
-	out := map[string]T{}
-	for _, m := range maps {
-		for k, v := range m {
-			out[k] = v
-		}
-	}
-	return out
-}
-
 // ===================== single IP =====================
-
-var (
-	_ resource.Resource                = (*ipResource)(nil)
-	_ resource.ResourceWithImportState = (*ipResource)(nil)
-)
-
-// NewIPResource adopts a single IP address and manages its traffic warnings.
-func NewIPResource() resource.Resource { return &ipResource{} }
-
-type ipResource struct{ resourceBase }
 
 // apiIP is GET /ip/{ip}; the list (GET /ip) lacks gateway, mask and broadcast.
 type apiIP struct {
-	apiTraffic
 	IP           string            `json:"ip"`
 	Gateway      client.FlexString `json:"gateway"`
 	Mask         client.FlexInt    `json:"mask"`
@@ -156,7 +31,6 @@ type apiIP struct {
 
 // ipBaseModel holds what both the single read and the list deliver.
 type ipBaseModel struct {
-	trafficSettings
 	IP           types.String `tfsdk:"ip"`
 	ServerIP     types.String `tfsdk:"server_ip"`
 	ServerNumber types.Int64  `tfsdk:"server_number"`
@@ -165,7 +39,6 @@ type ipBaseModel struct {
 }
 
 func (m *ipBaseModel) fill(a apiIP) {
-	m.trafficSettings.fill(a.apiTraffic)
 	m.IP = types.StringValue(a.IP)
 	m.ServerIP = flexStr(a.ServerIP)
 	m.ServerNumber = flexInt(a.ServerNumber)
@@ -191,103 +64,6 @@ func ipPath(ip string) string { return "/ip/" + escape(ip) }
 
 func readIP(ctx context.Context, c *client.Client, ip string) (apiIP, error) {
 	return client.GetObject[apiIP](ctx, c, ipPath(ip), "ip", nil)
-}
-
-func (r *ipResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_ip"
-}
-
-func (r *ipResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	resp.Schema = schema.Schema{
-		MarkdownDescription: "A single IPv4 address of a server, adopted to manage its traffic warnings. IPs cannot be " +
-			"created here (order one with `hetznerrobot_server_addon_order`). Destroying the resource only forgets the IP; " +
-			"cancel it with `hetznerrobot_ip_cancellation`. A server's IPv6 addresses are a /64 subnet: manage their " +
-			"traffic warnings with `hetznerrobot_subnet`." +
-			trafficDeprecationNote("They are the only setting of this resource, so it will be removed in the next "+
-				"breaking release: read the IP with the `hetznerrobot_ip` data source instead. Remove the resource "+
-				"block before upgrading to that release — that only forgets the IP; the release without the resource "+
-				"cannot read it from state any more."),
-		DeprecationMessage: "Hetzner removes traffic warnings, the only setting of this resource, from the Robot webservice on " +
-			trafficCutoff + ". Use the hetznerrobot_ip data source instead, and remove the resource block before upgrading to the " +
-			"release that drops it — removing it only forgets the IP.",
-		Attributes: mergeAttrs(trafficAttrs(), map[string]schema.Attribute{
-			"ip":            reqStrNew("The IP address."),
-			"gateway":       stableStr("Gateway."),
-			"mask":          stableInt("Prefix length of the network the IP sits in."),
-			"broadcast":     stableStr("Broadcast address."),
-			"server_ip":     stableStr("Main IP address of the server the IP belongs to."),
-			"server_number": stableInt("Server the IP belongs to."),
-			"locked":        computedBool("Whether the IP is locked."),
-			"separate_mac":  computedStr("Separate MAC address, if one is set (see `hetznerrobot_ip_mac`)."),
-		}),
-	}
-}
-
-func (r *ipResource) apply(ctx context.Context, plan *ipModel) error {
-	if plan.configured() {
-		if _, err := client.SendObject[apiIP](ctx, r.client, http.MethodPost, ipPath(plan.IP.ValueString()), "ip",
-			plan.form()); err != nil {
-			return err
-		}
-	}
-	got, err := readIP(ctx, r.client, plan.IP.ValueString())
-	if err != nil {
-		return err
-	}
-	plan.fill(got)
-	return nil
-}
-
-func (r *ipResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan ipModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if err := r.apply(ctx, &plan); err != nil {
-		resp.Diagnostics.AddError("Error updating IP traffic warnings", err.Error())
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-}
-
-func (r *ipResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state ipModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	got, err := readIP(ctx, r.client, state.IP.ValueString())
-	if client.NotFound(err) {
-		resp.State.RemoveResource(ctx)
-		return
-	}
-	if err != nil {
-		resp.Diagnostics.AddError("Error reading IP", err.Error())
-		return
-	}
-	state.fill(got)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-}
-
-func (r *ipResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan ipModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if err := r.apply(ctx, &plan); err != nil {
-		resp.Diagnostics.AddError("Error updating IP traffic warnings", err.Error())
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-}
-
-// Delete only forgets the IP; cancelling it is hetznerrobot_ip_cancellation.
-func (r *ipResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {}
-
-func (r *ipResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	resource.ImportStatePassthroughID(ctx, path.Root("ip"), req, resp)
 }
 
 // ===================== separate MAC of a single IP =====================
@@ -389,13 +165,13 @@ func (r *ipMACResource) ImportState(ctx context.Context, req resource.ImportStat
 // ===================== data sources =====================
 
 func ipBaseDSAttrs() map[string]dschema.Attribute {
-	return mergeAttrs(trafficDSAttrs(), map[string]dschema.Attribute{
+	return map[string]dschema.Attribute{
 		"ip":            dsStr("The IP address."),
 		"server_ip":     dsStr("Main IP address of the server the IP belongs to."),
 		"server_number": dsInt("Server the IP belongs to."),
 		"locked":        dsBool("Whether the IP is locked."),
 		"separate_mac":  dsStr("Separate MAC address, if one is set."),
-	})
+	}
 }
 
 // NewIPDataSource reads one single IP address.

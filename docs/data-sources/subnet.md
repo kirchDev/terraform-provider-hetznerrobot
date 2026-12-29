@@ -33,7 +33,3 @@ data "hetznerrobot_subnet" "v6" {
 - `mask` (Number) Prefix length.
 - `server_ip` (String) Main IP address of the server the subnet is routed to.
 - `server_number` (Number) Server the subnet belongs to.
-- `traffic_daily` (Number, Deprecated) Daily traffic limit in MB.
-- `traffic_hourly` (Number, Deprecated) Hourly traffic limit in MB.
-- `traffic_monthly` (Number, Deprecated) Monthly traffic limit in GB.
-- `traffic_warnings` (Boolean, Deprecated) Whether Robot sends traffic warnings.

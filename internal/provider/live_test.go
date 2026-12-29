@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -34,8 +33,7 @@ import (
 //	HETZNER_ROBOT_LIVE_SERVER=<number>  reads that server's boot, reset and firewall
 //	                                    data, adopts it unchanged and sets a reverse
 //	                                    DNS entry inside its IPv6 /64 (and deletes it)
-//	HETZNER_ROBOT_LIVE_WRITE=1          with the server: renames it, flips its main
-//	                                    IP's traffic warnings, activates and
+//	HETZNER_ROBOT_LIVE_WRITE=1          with the server: renames it, activates and
 //	                                    deactivates the Rescue System (no reset)
 //	                                    and sends Wake on LAN — all restored
 //	HETZNER_ROBOT_LIVE_DISRUPT=1        with the server: rewrites its firewall (and
@@ -231,17 +229,11 @@ data "hetznerrobot_traffic" "t" {
   ips  = [data.hetznerrobot_server.s.server_ip]
 }
 
-# Adoptions that change nothing: the name and the traffic settings stay as
-# they are, and destroying the resources only forgets them.
+# An adoption that changes nothing: the name stays as it is, and destroying
+# the resource only forgets it.
 resource "hetznerrobot_server" "s" {
   server_number = %[1]s
   server_name   = data.hetznerrobot_server.s.server_name
-}
-resource "hetznerrobot_ip" "main" {
-  ip = data.hetznerrobot_server.s.server_ip
-}
-resource "hetznerrobot_subnet" "v6" {
-  ip = data.hetznerrobot_server.s.server_ipv6_net
 }
 resource "hetznerrobot_rdns" "v6" {
   ip  = "${data.hetznerrobot_server.s.server_ipv6_net}dead:beef"
@@ -262,7 +254,6 @@ resource "hetznerrobot_rdns" "v6" {
 					resource.TestCheckResourceAttrSet("data.hetznerrobot_ip_cancellation.main", "earliest_cancellation_date"),
 					resource.TestCheckResourceAttrSet("data.hetznerrobot_subnet.v6", "mask"),
 					resource.TestCheckResourceAttrPair("hetznerrobot_server.s", "server_name", "data.hetznerrobot_server.s", "server_name"),
-					resource.TestCheckResourceAttrPair("hetznerrobot_ip.main", "traffic_monthly", "data.hetznerrobot_ip.main", "traffic_monthly"),
 					resource.TestCheckResourceAttrSet("hetznerrobot_rdns.v6", "ptr"),
 				),
 			},
@@ -276,13 +267,6 @@ resource "hetznerrobot_rdns" "v6" {
 				ImportStateId:                        server,
 				ImportStateVerify:                    true,
 				ImportStateVerifyIdentifierAttribute: "server_number",
-			},
-			{
-				ResourceName:                         "hetznerrobot_ip.main",
-				ImportState:                          true,
-				ImportStateIdFunc:                    stateAttr("hetznerrobot_ip.main", "ip"),
-				ImportStateVerify:                    true,
-				ImportStateVerifyIdentifierAttribute: "ip",
 			},
 			{
 				ResourceName:                         "hetznerrobot_rdns.v6",
@@ -395,8 +379,8 @@ func TestAccMockLiveSuite(t *testing.T) {
 }
 
 // TestLiveServerSettings changes what can be changed on a running server
-// without touching its operation, and puts everything back: the name, the
-// traffic warnings of its main IP, a Rescue System activation (never followed
+// without touching its operation, and puts everything back: the name, a
+// Rescue System activation (never followed
 // by a reset — it would only take effect on the next reboot) and a Wake on LAN
 // packet, which a running server ignores. Opt-in on top of the server:
 //
@@ -415,43 +399,25 @@ func TestLiveServerSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading server: %v", err)
 	}
-	ip, err := client.GetObject[apiIP](ctx, c, "/ip/"+orig.ServerIP.Value, "ip", nil)
-	if err != nil {
-		t.Fatalf("reading main IP: %v", err)
-	}
 	// Whatever happens below, the server leaves this test as it came in.
 	t.Cleanup(func() {
 		if err := c.Send(ctx, http.MethodPost, "/server/"+server, url.Values{"server_name": {orig.ServerName}}, nil); err != nil {
 			t.Errorf("restoring the server name: %v", err)
-		}
-		f := url.Values{
-			"traffic_warnings": {client.Bool(ip.TrafficWarnings)},
-			"traffic_hourly":   {fmt.Sprint(ip.TrafficHourly.Value)},
-			"traffic_daily":    {fmt.Sprint(ip.TrafficDaily.Value)},
-			"traffic_monthly":  {fmt.Sprint(ip.TrafficMonthly.Value)},
-		}
-		if err := c.Send(ctx, http.MethodPost, "/ip/"+orig.ServerIP.Value, f, nil); err != nil {
-			t.Errorf("restoring the traffic warnings: %v", err)
 		}
 		if err := c.Send(ctx, http.MethodDelete, fmt.Sprintf("/boot/%d/rescue", n), nil, nil); err != nil && !client.NotFound(err) {
 			t.Logf("deactivating the Rescue System (may already be inactive): %v", err)
 		}
 	})
 
-	cfg := func(name string, warnings bool, rescue bool) string {
+	cfg := func(name string, rescue bool) string {
 		out := fmt.Sprintf(`
 resource "hetznerrobot_server" "s" {
   server_number = %[1]d
   server_name   = %[2]q
 }
-resource "hetznerrobot_ip" "main" {
-  ip               = %[3]q
-  traffic_warnings = %[4]t
-  traffic_monthly  = %[5]d
-}
 resource "hetznerrobot_wake_on_lan" "w" {
   server_number = %[1]d
-}`, n, name, orig.ServerIP.Value, warnings, ip.TrafficMonthly.Value+1)
+}`, n, name)
 		if rescue {
 			out += fmt.Sprintf(`
 resource "hetznerrobot_boot_rescue" "r" {
@@ -465,11 +431,9 @@ resource "hetznerrobot_boot_rescue" "r" {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
 		Steps: []resource.TestStep{
 			{
-				Config: cfg(orig.ServerName+"-tfacc", !ip.TrafficWarnings, true),
+				Config: cfg(orig.ServerName+"-tfacc", true),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("hetznerrobot_server.s", "server_name", orig.ServerName+"-tfacc"),
-					resource.TestCheckResourceAttr("hetznerrobot_ip.main", "traffic_warnings", fmt.Sprint(!ip.TrafficWarnings)),
-					resource.TestCheckResourceAttr("hetznerrobot_ip.main", "traffic_monthly", fmt.Sprint(ip.TrafficMonthly.Value+1)),
 					resource.TestCheckResourceAttr("hetznerrobot_boot_rescue.r", "active", "true"),
 					resource.TestCheckResourceAttrSet("hetznerrobot_boot_rescue.r", "password"),
 				),
@@ -483,16 +447,8 @@ resource "hetznerrobot_boot_rescue" "r" {
 			},
 			{
 				// Dropping the rescue resource deactivates it again.
-				Config: func() string {
-					// Back to the original monthly limit as well.
-					return strings.Replace(cfg(orig.ServerName, ip.TrafficWarnings, false),
-						fmt.Sprintf("traffic_monthly  = %d", ip.TrafficMonthly.Value+1),
-						fmt.Sprintf("traffic_monthly  = %d", ip.TrafficMonthly.Value), 1)
-				}(),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("hetznerrobot_server.s", "server_name", orig.ServerName),
-					resource.TestCheckResourceAttr("hetznerrobot_ip.main", "traffic_warnings", fmt.Sprint(ip.TrafficWarnings)),
-				),
+				Config: cfg(orig.ServerName, false),
+				Check:  resource.TestCheckResourceAttr("hetznerrobot_server.s", "server_name", orig.ServerName),
 			},
 		},
 	})

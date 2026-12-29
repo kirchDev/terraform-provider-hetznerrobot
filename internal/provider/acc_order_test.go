@@ -413,3 +413,135 @@ resource "hetznerrobot_server_addon_order" "ip" {
 		},
 	})
 }
+
+// No order resource is in this configuration. Every request must be a detail
+// lookup, even for an expired transaction or a sold market offer.
+func TestAccMockOrderDataSources(t *testing.T) {
+	m := newMockRobot(t)
+	m.put("order_tx", "B-web", map[string]any{
+		"id": "B-web", "_kind": "server", "_polls": 0, "date": "2026-10-12T12:00:00+02:00", "status": "ready",
+		"server_ip": fxServer1IP, "server_number": "321", "comment": "rack A",
+		"authorized_key": []any{map[string]any{"key": map[string]any{"name": "web", "type": "ED25519", "size": "256", "fingerprint": testBootKey}}},
+		"host_key":       []any{map[string]any{"key": map[string]any{"type": "ED25519", "size": 256, "fingerprint": "host-fingerprint"}}},
+		"product": map[string]any{"id": "EX44", "name": "Dedicated Server EX44", "dist": "Debian 13 base",
+			"lang": "en", "description": []any{"CPU", "RAM"}, "traffic": "unlimited", "location": "FSN1"},
+		"addons": []any{"primary_ipv4"},
+	})
+	product := mockMarketProducts()[1]
+	product["id"] = "888888"
+	product["dist"] = "Rescue system"
+	product["lang"] = "en"
+	m.put("order_tx", "B-market", map[string]any{"id": "B-market", "_kind": "server_market", "_polls": 0, "_slow": true,
+		"status": "in process", "server_number": nil, "server_ip": nil, "product": product, "addons": []any{}})
+	m.put("order_tx", "B-addon", map[string]any{"id": "B-addon", "_kind": "server_addon", "_polls": 0, "status": "ready",
+		"server_number": int64(321), "product": mockAddonProducts()[0], "resources": []any{map[string]any{"type": "ip", "id": fxServer1IP2}}})
+	const config = `
+data "hetznerrobot_server_order" "web" { transaction_id = "B-web" }
+data "hetznerrobot_server_market_order" "market" { transaction_id = "B-market" }
+data "hetznerrobot_server_addon_order" "addon" { transaction_id = "B-addon" }
+`
+	const web = "data.hetznerrobot_server_order.web"
+	const market = "data.hetznerrobot_server_market_order.market"
+	const addon = "data.hetznerrobot_server_addon_order.addon"
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{Config: config, Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(web, "transaction_id", "B-web"),
+				resource.TestCheckResourceAttr(web, "server_number", "321"),
+				resource.TestCheckResourceAttr(web, "server_ip", fxServer1IP),
+				resource.TestCheckResourceAttr(web, "date", "2026-10-12T12:00:00+02:00"),
+				resource.TestCheckResourceAttr(web, "product_id", "EX44"),
+				resource.TestCheckResourceAttr(web, "product_name", "Dedicated Server EX44"),
+				resource.TestCheckResourceAttr(web, "location", "FSN1"),
+				resource.TestCheckResourceAttr(web, "traffic", "unlimited"),
+				resource.TestCheckResourceAttr(web, "dist", "Debian 13 base"),
+				resource.TestCheckResourceAttr(web, "lang", "en"),
+				resource.TestCheckResourceAttr(web, "comment", "rack A"),
+				resource.TestCheckResourceAttr(web, "description.1", "RAM"),
+				resource.TestCheckResourceAttr(web, "addons.0", "primary_ipv4"),
+				resource.TestCheckResourceAttr(web, "authorized_keys.0.name", "web"),
+				resource.TestCheckResourceAttr(web, "authorized_keys.0.fingerprint", testBootKey),
+				resource.TestCheckResourceAttr(web, "authorized_keys.0.size", "256"),
+				resource.TestCheckResourceAttr(web, "host_keys.0.type", "ED25519"),
+				resource.TestCheckResourceAttr(web, "host_keys.0.fingerprint", "host-fingerprint"),
+				resource.TestCheckNoResourceAttr(web, "host_keys.0.name"),
+				resource.TestCheckNoResourceAttr(web, "password"),
+				resource.TestCheckResourceAttr(market, "status", "in process"),
+				resource.TestCheckResourceAttr(market, "product_id", "888888"),
+				resource.TestCheckResourceAttr(market, "memory_size", "64"),
+				resource.TestCheckResourceAttr(market, "datacenter", "FSN1-DC14"),
+				resource.TestCheckResourceAttr(market, "cpu_benchmark", "8164"),
+				resource.TestCheckResourceAttr(market, "hdd_count", "2"),
+				resource.TestCheckResourceAttr(market, "network_speed", "1 Gbit/s"),
+				resource.TestCheckResourceAttr(market, "host_keys.#", "0"),
+				resource.TestCheckNoResourceAttr(market, "server_number"),
+				resource.TestCheckNoResourceAttr(market, "server_ip"),
+				resource.TestCheckResourceAttr(addon, "server_number", "321"),
+				resource.TestCheckResourceAttr(addon, "product_id", "additional_ipv4"),
+				resource.TestCheckResourceAttr(addon, "price.monthly_net", "1.7000"),
+				resource.TestCheckResourceAttr(addon, "price.setup_gross", "0.0000"),
+				resource.TestCheckResourceAttr(addon, "resources.0.id", fxServer1IP2),
+				resource.TestCheckResourceAttr(addon, "resources.0.type", "ip"),
+				resource.TestCheckNoResourceAttr(addon, "product_type"),
+			)},
+			{Config: config, PlanOnly: true},
+			{Config: `data "hetznerrobot_server_order" "missing" { transaction_id="B-expired" }`, ExpectError: regexp.MustCompile("NOT_FOUND")},
+			{Config: `data "hetznerrobot_server_order" "invalid" { transaction_id="" }`, ExpectError: regexp.MustCompile("expected a single transaction id")},
+		},
+	})
+	for _, request := range m.requests {
+		switch request {
+		case "GET /order/server/transaction/B-web", "GET /order/server_market/transaction/B-market", "GET /order/server_addon/transaction/B-addon", "GET /order/server/transaction/B-expired":
+		default:
+			t.Errorf("unexpected request %q", request)
+		}
+	}
+}
+
+// A transaction can expire between the import GET and the first refresh.
+// The imported product must never be replaced with a second paid order.
+func TestAccMockOrderExpiresDuringImport(t *testing.T) {
+	for _, tc := range []struct {
+		kind    string
+		product any
+		config  string
+	}{
+		{"server", "EX44", `resource "hetznerrobot_server_order" "o" {
+  product_id="EX44"
+  password="mock-password"
+}`},
+		{"server_market", mockMarketProduct, `resource "hetznerrobot_server_market_order" "o" {
+  product_id=2001002
+  password="mock-password"
+}`},
+		{"server_addon", "additional_ipv4", `resource "hetznerrobot_server_addon_order" "o" {
+  product_id="additional_ipv4"
+  server_number=321
+  reason="VM"
+}`},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			m := newMockRobot(t)
+			addr := "hetznerrobot_" + tc.kind + "_order.o"
+			m.put("order_tx", "B-expiring", map[string]any{
+				"id": "B-expiring", "_kind": tc.kind, "_polls": 0, "_expire_after_read": true, "date": "2026-10-12T12:00:00+02:00",
+				"status": "ready", "server_number": int64(321), "product": map[string]any{"id": tc.product},
+			})
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+				Steps: []resource.TestStep{
+					{Config: tc.config, ResourceName: addr, ImportState: true, ImportStateId: "B-expiring", ImportStatePersist: true},
+					{Config: tc.config, Check: resource.ComposeAggregateTestCheckFunc(
+						resource.TestCheckResourceAttr(addr, "product_id", fmt.Sprint(tc.product)),
+						resource.TestCheckResourceAttr(addr, "status", "ready"),
+						resource.TestCheckResourceAttr(addr, "transaction_id", "B-expiring"),
+						resource.TestCheckResourceAttr(addr, "server_number", "321"),
+					)},
+					{Config: tc.config, PlanOnly: true},
+				},
+				CheckDestroy: checkOrders(m, "/order/", 0),
+			})
+		})
+	}
+}

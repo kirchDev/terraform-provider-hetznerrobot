@@ -156,6 +156,9 @@ func init() {
 		if len(items) == 0 {
 			return mockErr(404, "STORAGEBOX_NOT_FOUND", "No Storage Boxes found")
 		}
+		if linked != "" && len(items) == 1 {
+			return 200, wrap("storagebox", items[0])
+		}
 		return wrapList("storagebox", items, "")
 	})
 	route(http.MethodGet, `/storagebox/(\d+)`, func(m *mockRobot, _ *http.Request, a []string, _ url.Values) (int, any) {

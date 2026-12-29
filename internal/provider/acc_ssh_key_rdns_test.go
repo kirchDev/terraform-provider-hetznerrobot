@@ -2,6 +2,7 @@ package provider
 
 import (
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -112,4 +113,57 @@ data "hetznerrobot_rdns_entries" "all" {
 			return nil
 		},
 	})
+}
+
+func TestAccMockRDNSCreateOnly(t *testing.T) {
+	m := newMockRobot(t)
+	const addr = "hetznerrobot_rdns.safe"
+	cfg := func(ip, ptr string, allow bool) string {
+		return fmt.Sprintf(`resource "hetznerrobot_rdns" "safe" {
+  ip = %q
+  ptr = %q
+  allow_overwrite = %t
+}`, ip, ptr, allow)
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{Config: cfg(fxServer1IP, "must-not-replace.example.com", false), ExpectError: regexp.MustCompile(`(?s)RDNS_ALREADY_EXISTS.*[Ii]mport`)},
+			{Config: cfg(fxServer1IP2, "new.example.com", false), Check: resource.TestCheckResourceAttr(addr, "allow_overwrite", "false")},
+			{Config: cfg(fxServer1IP2, "updated.example.com", false), Check: resource.TestCheckResourceAttr(addr, "ptr", "updated.example.com")},
+			{Config: cfg(fxServer1IP2, "updated.example.com", true)},
+			{Config: cfg(fxServer1IP2, "updated.example.com", true), PlanOnly: true},
+		},
+	})
+	if existing, ok := m.get("rdns", fxServer1IP); !ok || existing["ptr"] != "server1.example.com" {
+		t.Errorf("conflicting entry changed: %v", existing)
+	}
+	if n := m.count("PUT /rdns/"); n != 2 {
+		t.Errorf("%d PUTs, want a conflict and a successful create", n)
+	}
+	if n := m.count("POST /rdns/"); n != 1 {
+		t.Errorf("%d POSTs, want one PTR update", n)
+	}
+}
+
+// Import cannot infer the local create policy. Restoring false is local.
+func TestAccMockRDNSImportCreateOnly(t *testing.T) {
+	m := newMockRobot(t)
+	const addr = "hetznerrobot_rdns.safe"
+	const config = `resource "hetznerrobot_rdns" "safe" {
+  ip = "123.123.123.123"
+  ptr = "server1.example.com"
+  allow_overwrite = false
+}`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{Config: config, ResourceName: addr, ImportState: true, ImportStateId: fxServer1IP, ImportStatePersist: true},
+			{Config: config, Check: resource.TestCheckResourceAttr(addr, "allow_overwrite", "false")},
+			{Config: config, PlanOnly: true},
+		},
+	})
+	if m.count("PUT ") != 0 || m.count("POST ") != 0 {
+		t.Errorf("unexpected write on import or policy change: %v", m.requests)
+	}
 }

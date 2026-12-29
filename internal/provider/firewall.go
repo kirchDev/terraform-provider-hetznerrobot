@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -55,11 +56,26 @@ type apiFirewallRules struct {
 func (r *apiFirewallRules) UnmarshalJSON(b []byte) error {
 	*r = apiFirewallRules{}
 	t := bytes.TrimSpace(b)
-	if len(t) == 0 || t[0] != '{' {
+	// Every POST replaces the rules. Never treat an unfamiliar response as
+	// an empty set that can safely be written back.
+	if len(t) >= 2 && t[0] == '[' && t[len(t)-1] == ']' && len(bytes.TrimSpace(t[1:len(t)-1])) == 0 {
 		return nil
 	}
 	type plain apiFirewallRules
-	return json.Unmarshal(t, (*plain)(r))
+	if err := json.Unmarshal(t, (*plain)(r)); err != nil {
+		return err
+	}
+	if r.Input == nil && r.Output == nil && (len(t) < 2 || t[0] != '{' || len(bytes.TrimSpace(t[1:len(t)-1])) != 0) {
+		return fmt.Errorf("unrecognized Robot firewall rules")
+	}
+	for _, direction := range [][]apiFirewallRule{r.Input, r.Output} {
+		for _, rule := range direction {
+			if rule.Action != "accept" && rule.Action != "discard" {
+				return fmt.Errorf("unexpected Robot firewall action %q", rule.Action)
+			}
+		}
+	}
+	return nil
 }
 
 type firewallRuleModel struct {
@@ -135,9 +151,10 @@ func firewallRuleSchema(desc string, computed bool, modifiers []planmodifier.Lis
 		}
 	}
 	return schema.ListNestedAttribute{
-		MarkdownDescription: desc,
+		MarkdownDescription: desc + " Robot accepts at most ten rules per direction.",
 		Optional:            true,
 		Computed:            computed,
+		Validators:          []validator.List{listvalidator.SizeAtMost(10)},
 		PlanModifiers:       modifiers,
 		NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
 			"name":       opt("Name of the rule."),
@@ -207,13 +224,13 @@ func NewFirewallResource() resource.Resource { return &firewallResource{} }
 type firewallResource struct{ resourceBase }
 
 type apiFirewall struct {
-	ServerIP     string           `json:"server_ip"`
-	ServerNumber client.FlexInt   `json:"server_number"`
-	Status       string           `json:"status"`
-	FilterIPv6   bool             `json:"filter_ipv6"`
-	WhitelistHOS bool             `json:"whitelist_hos"`
-	Port         string           `json:"port"`
-	Rules        apiFirewallRules `json:"rules"`
+	ServerIP     string            `json:"server_ip"`
+	ServerNumber client.FlexInt    `json:"server_number"`
+	Status       string            `json:"status"`
+	FilterIPv6   bool              `json:"filter_ipv6"`
+	WhitelistHOS bool              `json:"whitelist_hos"`
+	Port         string            `json:"port"`
+	Rules        *apiFirewallRules `json:"rules"`
 }
 
 type firewallModel struct {
@@ -244,6 +261,14 @@ func (m *firewallModel) fill(f apiFirewall) {
 
 func firewallPath(serverNumber int64) string {
 	return "/firewall/" + strconv.FormatInt(serverNumber, 10)
+}
+
+func readFirewall(ctx context.Context, c *client.Client, n int64) (apiFirewall, error) {
+	got, err := client.GetObject[apiFirewall](ctx, c, firewallPath(n), "firewall", nil)
+	if err == nil && (got.Rules == nil || !got.ServerNumber.Valid || got.ServerNumber.Value != n) {
+		return got, fmt.Errorf("incomplete firewall data for server %d", n)
+	}
+	return got, err
 }
 
 func (r *firewallResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -332,7 +357,7 @@ func firewallSend(ctx context.Context, c *client.Client, method string, serverNu
 	p := firewallPath(serverNumber)
 	err := waitFor(ctx, firewallTimeout, "the previous firewall change to finish", func() (bool, error) {
 		err := c.Send(ctx, method, p, form, nil)
-		if client.HasCode(err, "FIREWALL_IN_PROCESS") {
+		if client.Conflict(err, "FIREWALL_IN_PROCESS") {
 			return false, nil
 		}
 		return true, err
@@ -343,7 +368,7 @@ func firewallSend(ctx context.Context, c *client.Client, method string, serverNu
 	var got apiFirewall
 	err = waitFor(ctx, firewallTimeout, "Robot to apply the firewall", func() (bool, error) {
 		var err error
-		got, err = client.GetObject[apiFirewall](ctx, c, p, "firewall", nil)
+		got, err = readFirewall(ctx, c, serverNumber)
 		return err == nil && got.Status != "in process", err
 	})
 	return got, err
@@ -370,9 +395,13 @@ func (r *firewallResource) write(ctx context.Context, plan, prior *firewallModel
 		status = prior.Status.ValueString()
 	}
 	form.Set("status", status)
-	formBool(form, "filter_ipv6", plan.FilterIPv6)
 
 	applyTemplate := !plan.TemplateID.IsNull() && (prior == nil || !plan.TemplateID.Equal(prior.TemplateID))
+	ipv6 := plan.FilterIPv6
+	if !applyTemplate && prior != nil && (ipv6.IsUnknown() || ipv6.IsNull()) {
+		ipv6 = prior.FilterIPv6
+	}
+	formBool(form, "filter_ipv6", ipv6)
 	if applyTemplate {
 		formInt(form, "template_id", plan.TemplateID)
 	} else {
@@ -414,9 +443,15 @@ func (r *firewallResource) Create(ctx context.Context, req resource.CreateReques
 	// Every POST replaces the whole configuration. Adopting a firewall without
 	// listing its rules must keep them, so the live configuration is the prior
 	// the plan's unknowns fall back to — never an empty rule set.
-	current, err := client.GetObject[apiFirewall](ctx, r.client, firewallPath(plan.ServerNumber.ValueInt64()), "firewall", nil)
+	current, err := readFirewall(ctx, r.client, plan.ServerNumber.ValueInt64())
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading firewall", err.Error())
+		return
+	}
+	if !configuresRules(&plan) && plan.Status.IsUnknown() && plan.FilterIPv6.IsUnknown() && plan.WhitelistHOS.IsUnknown() {
+		// A bare adoption should not push a full firewall configuration.
+		plan.fill(current)
+		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 		return
 	}
 	var prior firewallModel
@@ -435,8 +470,8 @@ func (r *firewallResource) Read(ctx context.Context, req resource.ReadRequest, r
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	got, err := client.GetObject[apiFirewall](ctx, r.client, firewallPath(state.ServerNumber.ValueInt64()), "firewall", nil)
-	if client.NotFound(err) { // SERVER_NOT_FOUND, FIREWALL_NOT_AVAILABLE
+	got, err := readFirewall(ctx, r.client, state.ServerNumber.ValueInt64())
+	if client.NotFound(err, "SERVER_NOT_FOUND", "FIREWALL_PORT_NOT_FOUND", "FIREWALL_NOT_AVAILABLE") { // SERVER_NOT_FOUND, FIREWALL_NOT_AVAILABLE
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -469,7 +504,7 @@ func (r *firewallResource) Delete(ctx context.Context, req resource.DeleteReques
 		return
 	}
 	_, err := firewallSend(ctx, r.client, http.MethodDelete, state.ServerNumber.ValueInt64(), nil)
-	if err != nil && !client.NotFound(err) {
+	if err != nil && !client.NotFound(err, "SERVER_NOT_FOUND", "FIREWALL_PORT_NOT_FOUND", "FIREWALL_NOT_AVAILABLE") {
 		resp.Diagnostics.AddError("Error clearing firewall configuration", err.Error())
 	}
 }
@@ -527,7 +562,7 @@ func (d *firewallDataSource) Read(ctx context.Context, req datasource.ReadReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	got, err := client.GetObject[apiFirewall](ctx, d.client, firewallPath(cfg.ServerNumber.ValueInt64()), "firewall", nil)
+	got, err := readFirewall(ctx, d.client, cfg.ServerNumber.ValueInt64())
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading firewall", err.Error())
 		return

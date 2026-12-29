@@ -167,6 +167,9 @@ func init() {
 				return mockErr(404, "NOT_FOUND", "Transaction not found")
 			}
 			m.advanceServerOrder(tx)
+			if tx["_expire_after_read"] == true {
+				m.del("order_tx", a[0])
+			}
 			return 200, wrap("transaction", publicTx(tx))
 		})
 	}
@@ -201,6 +204,9 @@ func init() {
 			return mockErr(404, "NOT_FOUND", "Transaction not found")
 		}
 		m.advanceAddonOrder(tx)
+		if tx["_expire_after_read"] == true {
+			m.del("order_tx", a[0])
+		}
 		out := publicTx(tx)
 		// The transaction read leaves out the product type, as documented.
 		prod := copyMap(out["product"].(map[string]any))

@@ -48,6 +48,7 @@ resource "hetznerrobot_server_cancellation" "old" {
 - `reservation_possible` (Boolean) Whether the location can be reserved.
 - `reserved` (Boolean) Whether the location will be reserved after the cancellation.
 - `server_ip` (String) Main IP address of the server.
+- `server_ipv6_net` (String) Main IPv6 network of the server.
 - `server_name` (String) Name of the server.
 
 ## Import

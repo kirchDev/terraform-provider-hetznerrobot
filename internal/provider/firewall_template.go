@@ -32,12 +32,12 @@ func NewFirewallTemplateResource() resource.Resource { return &firewallTemplateR
 type firewallTemplateResource struct{ resourceBase }
 
 type apiFirewallTemplate struct {
-	ID           int64            `json:"id"`
-	Name         string           `json:"name"`
-	FilterIPv6   bool             `json:"filter_ipv6"`
-	WhitelistHOS bool             `json:"whitelist_hos"`
-	IsDefault    bool             `json:"is_default"`
-	Rules        apiFirewallRules `json:"rules"`
+	ID           int64             `json:"id"`
+	Name         string            `json:"name"`
+	FilterIPv6   bool              `json:"filter_ipv6"`
+	WhitelistHOS bool              `json:"whitelist_hos"`
+	IsDefault    bool              `json:"is_default"`
+	Rules        *apiFirewallRules `json:"rules"`
 }
 
 type firewallTemplateModel struct {
@@ -66,6 +66,9 @@ func firewallTemplatePath(id int64) string { return "/firewall/template/" + strc
 // answers carry no name, so a missing one is taken from the list.
 func readFirewallTemplate(ctx context.Context, c *client.Client, id int64) (apiFirewallTemplate, error) {
 	t, err := client.GetObject[apiFirewallTemplate](ctx, c, firewallTemplatePath(id), "firewall_template", nil)
+	if err == nil && (t.Rules == nil || t.ID != id) {
+		return t, fmt.Errorf("incomplete firewall template data for template %d", id)
+	}
 	if err != nil || t.Name != "" {
 		return t, err
 	}
@@ -159,7 +162,7 @@ func (r *firewallTemplateResource) Read(ctx context.Context, req resource.ReadRe
 		return
 	}
 	got, err := readFirewallTemplate(ctx, r.client, state.ID.ValueInt64())
-	if client.NotFound(err) {
+	if client.NotFound(err, "NOT_FOUND") {
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -203,7 +206,7 @@ func (r *firewallTemplateResource) Delete(ctx context.Context, req resource.Dele
 		return
 	}
 	err := r.client.Send(ctx, http.MethodDelete, firewallTemplatePath(state.ID.ValueInt64()), nil, nil)
-	if err != nil && !client.NotFound(err) {
+	if err != nil && !client.NotFound(err, "NOT_FOUND") {
 		resp.Diagnostics.AddError("Error deleting firewall template", err.Error())
 	}
 }

@@ -39,4 +39,5 @@ output "earliest_cancellation" {
 - `reservation_possible` (Boolean) Whether the location can be reserved after a cancellation.
 - `reserved` (Boolean) Whether the location will be reserved.
 - `server_ip` (String) Main IP address of the server.
+- `server_ipv6_net` (String) Main IPv6 network of the server.
 - `server_name` (String) Name of the server.

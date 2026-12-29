@@ -2,7 +2,11 @@ package provider
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -61,6 +65,18 @@ data "hetznerrobot_vswitches" "all" {
 					resource.TestCheckTypeSetElemAttr("hetznerrobot_vswitch.v", "servers.*", "421"),
 				),
 			},
+			// Remove and attach in the same update, then explicitly clear the set.
+			{
+				Config: cfg("tf-acc-renamed", 4001, "[321]"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("hetznerrobot_vswitch.v", "servers.#", "1"),
+					resource.TestCheckTypeSetElemAttr("hetznerrobot_vswitch.v", "servers.*", "321"),
+				),
+			},
+			{
+				Config: cfg("tf-acc-renamed", 4001, "[]"),
+				Check:  resource.TestCheckResourceAttr("hetznerrobot_vswitch.v", "servers.#", "0"),
+			},
 			{
 				ResourceName:            "hetznerrobot_vswitch.v",
 				ImportState:             true,
@@ -102,6 +118,20 @@ resource "hetznerrobot_vswitch" "v" {
 				Config: cfg,
 				Check:  resource.TestCheckResourceAttr("hetznerrobot_vswitch.v", "servers.#", "1"),
 			},
+			{
+				PreConfig: func() {
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					for _, v := range m.list("vswitch", nil) {
+						v["server"].([]map[string]any)[0]["status"] = "failed"
+					}
+				},
+				Config: strings.Replace(cfg, "unmanaged", "renamed", 1),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("hetznerrobot_vswitch.v", "name", "renamed"),
+					resource.TestCheckResourceAttr("hetznerrobot_vswitch.v", "server_details.0.status", "failed"),
+				),
+			},
 		},
 	})
 }
@@ -124,6 +154,7 @@ data "hetznerrobot_storagebox" "one" {
   id         = hetznerrobot_storagebox.b.id
 }
 data "hetznerrobot_storageboxes" "all" {}
+data "hetznerrobot_storageboxes" "server1" { linked_server = 321 }
 data "hetznerrobot_storageboxes" "server2" {
   linked_server = 421
 }`, name, samba, pw)
@@ -141,6 +172,9 @@ data "hetznerrobot_storageboxes" "server2" {
 					resource.TestCheckNoResourceAttr("hetznerrobot_storagebox.b", "password"),
 					resource.TestCheckResourceAttr("data.hetznerrobot_storagebox.one", "name", "backup"),
 					resource.TestCheckResourceAttr("data.hetznerrobot_storageboxes.all", "storageboxes.#", "1"),
+					resource.TestCheckResourceAttr("data.hetznerrobot_storageboxes.server1", "storageboxes.#", "1"),
+					resource.TestCheckResourceAttr("data.hetznerrobot_storageboxes.server1", "storageboxes.0.id", fxStorageBox),
+					resource.TestCheckResourceAttr("data.hetznerrobot_storageboxes.server1", "storageboxes.0.linked_server", "321"),
 					resource.TestCheckResourceAttr("data.hetznerrobot_storageboxes.server2", "storageboxes.#", "0"),
 				),
 			},
@@ -383,4 +417,218 @@ data "hetznerrobot_storagebox_subaccounts" "all" {
 			return nil
 		},
 	})
+}
+
+func TestAccMockVSwitchServer(t *testing.T) {
+	m := newMockRobot(t)
+	const addr = "hetznerrobot_vswitch_server.web"
+	const config = `
+resource "hetznerrobot_vswitch_server" "web" {
+  vswitch_id = 4321
+  server_number = 321
+}
+data "hetznerrobot_vswitch" "shared" {
+  id = 4321
+  depends_on = [hetznerrobot_vswitch_server.web]
+}`
+	other := map[string]any{"server_number": int64(421), "server_ip": fxServer2IP, "status": "failed"}
+	v := map[string]any{"id": int64(4321), "name": "shared", "vlan": int64(4000), "cancelled": false,
+		"server": []map[string]any{other}}
+	m.put("vswitch", "4321", v)
+	check := resource.ComposeAggregateTestCheckFunc(
+		resource.TestCheckResourceAttr(addr, "vswitch_id", "4321"),
+		resource.TestCheckResourceAttr(addr, "server_number", "321"),
+		resource.TestCheckResourceAttr(addr, "server_ip", fxServer1IP),
+		resource.TestCheckResourceAttr(addr, "server_ipv6_net", fxServer1V6),
+		resource.TestCheckResourceAttr(addr, "status", "ready"),
+		resource.TestCheckResourceAttr("data.hetznerrobot_vswitch.shared", "servers.#", "2"),
+	)
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{Config: config, Check: check},
+			{ResourceName: addr, ImportState: true, ImportStateId: "4321/321", ImportStateVerify: true, ImportStateVerifyIdentifierAttribute: "server_number"},
+			{Config: config, PlanOnly: true},
+			{PreConfig: func() {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				v["server"] = []map[string]any{other}
+			}, Config: config, Check: check},
+			{Config: `resource "hetznerrobot_vswitch_server" "web" {
+				vswitch_id=4321
+				server_number=421
+			}`, ExpectError: regexp.MustCompile("Server already attached to vSwitch")},
+		},
+		CheckDestroy: func(_ *terraformState) error {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			servers := v["server"].([]map[string]any)
+			if v["cancelled"] != false || len(servers) != 1 || servers[0]["server_number"] != int64(421) {
+				return fmt.Errorf("unexpected vSwitch after detach: %v", v)
+			}
+			return nil
+		},
+	})
+}
+
+func TestAccMockVSwitchServerWithParent(t *testing.T) {
+	m := newMockRobot(t)
+	cfg := func(name string) string {
+		return fmt.Sprintf(`
+resource "hetznerrobot_vswitch" "parent" {
+  name = %q
+  vlan = 4000
+}
+resource "hetznerrobot_vswitch_server" "member" {
+  vswitch_id = hetznerrobot_vswitch.parent.id
+  server_number = 321
+}`, name)
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{Config: cfg("parent")},
+			{Config: cfg("renamed"), Check: resource.TestCheckResourceAttr("hetznerrobot_vswitch.parent", "server_details.0.server_number", "321")},
+			{Config: cfg("renamed"), PlanOnly: true},
+			// OpenTofu detaches the member before updating the parent.
+			{Config: `resource "hetznerrobot_vswitch" "parent" {
+  name = "alone"
+  vlan = 4000
+}`, Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("hetznerrobot_vswitch.parent", "servers.#", "0"),
+				resource.TestCheckResourceAttr("hetznerrobot_vswitch.parent", "name", "alone"),
+			)},
+		},
+	})
+	var writes []string
+	for _, req := range m.requests {
+		if strings.HasSuffix(req, "/server") {
+			writes = append(writes, req)
+		}
+	}
+	if len(writes) != 2 || !strings.HasPrefix(writes[0], "POST ") || !strings.HasPrefix(writes[1], "DELETE ") {
+		t.Errorf("unexpected membership writes: %v", writes)
+	}
+}
+
+const vswitchParent = `
+resource "hetznerrobot_vswitch" "parent" {
+  name = "shared"
+  vlan = 4000
+}`
+
+const vswitchWithSet = `
+resource "hetznerrobot_vswitch" "parent" {
+  name    = "shared"
+  vlan    = 4000
+  servers = [321]
+}`
+
+const vswitchWithMember = vswitchParent + `
+resource "hetznerrobot_vswitch_server" "member" {
+  vswitch_id    = hetznerrobot_vswitch.parent.id
+  server_number = 321
+}`
+
+// A destructive one-step handover can detach the server between plan and
+// Update. When Update runs it must reconcile against the current membership.
+func TestAccMockVSwitchUpdateAfterDetach(t *testing.T) {
+	newMockRobot(t)
+	const addr = "hetznerrobot_vswitch.parent"
+	renamed := strings.Replace(vswitchWithSet, "shared", "renamed", 1)
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{Config: vswitchWithMember},
+			{Config: renamed, Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(addr, "name", "renamed"),
+				resource.TestCheckResourceAttr(addr, "servers.#", "1"),
+				resource.TestCheckTypeSetElemAttr(addr, "servers.*", "321"),
+				resource.TestCheckResourceAttr(addr, "server_details.0.status", "ready"),
+			)},
+			{Config: renamed, PlanOnly: true},
+		},
+	})
+}
+
+// Switch ownership in both directions without ever detaching a server.
+func TestAccMockVSwitchMembershipMigration(t *testing.T) {
+	m := newMockRobot(t)
+	const parent = "hetznerrobot_vswitch.parent"
+	const member = "hetznerrobot_vswitch_server.member"
+	const forget = vswitchParent + `
+removed {
+  from = hetznerrobot_vswitch_server.member
+  lifecycle {
+    destroy = false
+  }
+}`
+	attached := resource.TestCheckTypeSetElemAttr(parent, "servers.*", "321")
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{Config: vswitchWithSet, Check: attached},
+			{Config: vswitchParent, Check: attached},
+			{Config: vswitchWithMember, ResourceName: member, ImportState: true, ImportStatePersist: true,
+				ImportStateIdFunc: func(s *terraformState) (string, error) {
+					return s.RootModule().Resources[parent].Primary.Attributes["id"] + "/321", nil
+				}},
+			{Config: vswitchWithMember, Check: resource.TestCheckResourceAttr(member, "status", "ready")},
+			{Config: forget, Check: resource.ComposeAggregateTestCheckFunc(attached, func(s *terraformState) error {
+				if s.RootModule().Resources[member] != nil {
+					return fmt.Errorf("membership still in state")
+				}
+				return nil
+			})},
+			{Config: vswitchWithSet, Check: attached},
+			{Config: vswitchWithSet, PlanOnly: true},
+		},
+	})
+	var writes []string
+	for _, req := range m.requests {
+		if strings.HasSuffix(req, "/server") {
+			writes = append(writes, req)
+		}
+	}
+	if len(writes) != 1 || !strings.HasPrefix(writes[0], "POST ") {
+		t.Errorf("expected only the initial attachment, got %v", writes)
+	}
+}
+
+// A rate limit on the read after an accepted join must not taint the
+// membership and schedule a disruptive detach/reattach on the next apply.
+func TestAccMockVSwitchJoinReadFailure(t *testing.T) {
+	m := newMockRobot(t)
+	m.put("vswitch", "4321", map[string]any{
+		"id": int64(4321), "server": []map[string]any{}, "cancelled": false,
+	})
+	var joined, blocked atomic.Bool
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && joined.Load() && !blocked.Swap(true) {
+			status, body := mockErr(403, "RATE_LIMIT_EXCEEDED", "read limit")
+			writeJSON(w, status, body)
+			return
+		}
+		if r.Method == http.MethodPost {
+			joined.Store(true)
+		}
+		m.ServeHTTP(w, r)
+	}))
+	defer api.Close()
+	t.Setenv("HETZNER_ROBOT_ENDPOINT", api.URL)
+	const config = `resource "hetznerrobot_vswitch_server" "web" {
+  vswitch_id    = 4321
+  server_number = 321
+}`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{Config: config},
+			{Config: config, Check: resource.TestCheckResourceAttr("hetznerrobot_vswitch_server.web", "status", "ready")},
+			{Config: config, PlanOnly: true},
+		},
+	})
+	if !blocked.Load() || m.count("POST ") != 1 || m.count("DELETE ") != 1 {
+		t.Errorf("expected a single join and final teardown, got %v", m.requests)
+	}
 }

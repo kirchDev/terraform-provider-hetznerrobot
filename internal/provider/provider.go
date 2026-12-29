@@ -161,6 +161,7 @@ func (p *HetznerRobotProvider) DataSources(_ context.Context) []func() datasourc
 		NewFirewallTemplatesDataSource,
 		NewIPCancellationDataSource,
 		NewIPDataSource,
+		NewIPMACDataSource,
 		NewIPsDataSource,
 		NewRDNSDataSource,
 		NewRDNSEntriesDataSource,

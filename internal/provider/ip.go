@@ -558,3 +558,45 @@ func (d *ipsDataSource) Read(ctx context.Context, req datasource.ReadRequest, re
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &cfg)...)
 }
+
+// NewIPMACDataSource reads the separate MAC and whether Robot can assign one.
+func NewIPMACDataSource() datasource.DataSource { return &ipMACDataSource{} }
+
+type ipMACDataSource struct{ dataSourceBase }
+
+type ipMACDSModel struct {
+	ipMACModel
+	Available types.Bool `tfsdk:"available"`
+}
+
+func (d *ipMACDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_ip_mac"
+}
+
+func (d *ipMACDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+	resp.Schema = dschema.Schema{
+		MarkdownDescription: "Checks whether a single IP supports a separate MAC address and reads the current assignment. " +
+			"The IP must exist. This lookup never generates a MAC address.",
+		Attributes: map[string]dschema.Attribute{
+			"ip":        dsRequiredStr("The IP address."),
+			"available": dsBool("Whether this IP supports a separate MAC, including when one is already assigned."),
+			"mac":       dsStr("The separate MAC address, or `null` if none is assigned or supported."),
+		},
+	}
+}
+
+func (d *ipMACDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	var cfg ipMACDSModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	got, err := client.GetObject[apiIPMAC](ctx, d.client, ipMACPath(cfg.IP.ValueString()), "mac", nil)
+	if err != nil && !client.NotFound(err, "MAC_NOT_FOUND", "MAC_NOT_AVAILABLE") {
+		resp.Diagnostics.AddError("Error reading separate MAC address", err.Error())
+		return
+	}
+	cfg.Available = types.BoolValue(!client.HasCode(err, "MAC_NOT_AVAILABLE"))
+	cfg.MAC = flexStr(got.MAC)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &cfg)...)
+}

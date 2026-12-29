@@ -609,6 +609,34 @@ resource "hetznerrobot_subnet" "empty" { ip = "2a01:4f8:111:4221::" }`
 	}
 }
 
+func TestAccMockIPMACLookup(t *testing.T) {
+	newMockRobot(t)
+	const config = `
+data "hetznerrobot_ip_mac" "main" { ip = "123.123.123.123" }
+data "hetznerrobot_ip_mac" "extra" { ip = "123.123.123.125" }`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{Config: config, Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("data.hetznerrobot_ip_mac.main", "available", "false"),
+				resource.TestCheckNoResourceAttr("data.hetznerrobot_ip_mac.main", "mac"),
+				resource.TestCheckResourceAttr("data.hetznerrobot_ip_mac.extra", "available", "true"),
+				resource.TestCheckNoResourceAttr("data.hetznerrobot_ip_mac.extra", "mac"),
+			)},
+			{Config: `
+resource "hetznerrobot_ip_mac" "extra" { ip = "123.123.123.125" }
+data "hetznerrobot_ip_mac" "extra" {
+  ip = hetznerrobot_ip_mac.extra.ip
+  depends_on = [hetznerrobot_ip_mac.extra]
+}`, Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("data.hetznerrobot_ip_mac.extra", "available", "true"),
+				resource.TestCheckResourceAttr("data.hetznerrobot_ip_mac.extra", "mac", "00:50:56:00:4c:1f"),
+			)},
+			{Config: `data "hetznerrobot_ip_mac" "missing" { ip = "192.0.2.1" }`, ExpectError: regexp.MustCompile("IP_NOT_FOUND")},
+		},
+	})
+}
+
 // A partial rollout must not perpetually plan an update, send retired values
 // back to Robot, or prevent changes to fields that are still available.
 func TestAccMockTrafficPartialRetirement(t *testing.T) {

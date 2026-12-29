@@ -145,6 +145,7 @@ func (p *HetznerRobotProvider) Resources(_ context.Context) []func() resource.Re
 		NewSubnetMACResource,
 		NewSubnetResource,
 		NewVSwitchResource,
+		NewVSwitchServerResource,
 		NewWakeOnLANResource,
 	}
 }

@@ -257,3 +257,29 @@ func TestRobotStatusAndCode(t *testing.T) {
 		}
 	}
 }
+
+func TestVSwitchLock(t *testing.T) {
+	c := New("", "", "", "test")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	unlock, err := c.LockVSwitch(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := c.LockVSwitch(ctx, 2)
+	if err != nil {
+		t.Fatal("unrelated vSwitch was blocked:", err)
+	}
+	other()
+	waiting, stop := context.WithCancel(ctx)
+	stop()
+	if _, err := c.LockVSwitch(waiting, 1); err == nil {
+		t.Fatal("concurrent change to a busy vSwitch was allowed")
+	}
+	unlock()
+	retry, err := c.LockVSwitch(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry()
+}

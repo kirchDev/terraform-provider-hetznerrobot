@@ -3,12 +3,24 @@
 page_title: "hetznerrobot_vswitch Resource - hetznerrobot"
 subcategory: ""
 description: |-
-  A vSwitch — a layer-2 network between dedicated servers (and optionally Hetzner Cloud networks). Destroying it cancels the vSwitch, by default immediately; a cancelled vSwitch disappears from state.
+  A vSwitch — a layer-2 network between dedicated servers (and optionally Hetzner Cloud networks). Destroying it cancels the vSwitch, by default immediately. A cancelled vSwitch disappears from state.
+  ~> Use either an explicit servers set on hetznerrobot_vswitch or individual hetznerrobot_vswitch_server resources. An empty set detaches every server. Switching owners in one apply can disconnect servers even when the planned set looks unchanged.
+  To individual memberships — omit servers and apply. Then add one resource per existing attachment and import each as <vswitch_id>/<server_number> before applying again.
+  Back to a complete set — keep servers omitted and replace the membership resources with removed blocks using lifecycle { destroy = false }. Check the plan for forget operations only and apply. Once the individual bindings have left state, remove those blocks and set servers to the full list. Review the plan before applying.
+  Robot limits vSwitch detail reads https://robot.hetzner.com/doc/webservice/en.html#get-vswitch-vswitch-id to 500 per hour and attachment and detachment requests to 100 each per hour. Each individual membership reads the entire vSwitch on refresh. Preflight checks and polling add more requests. Prefer a single servers set for larger groups when one configuration owns every attachment.
 ---
 
 # hetznerrobot_vswitch (Resource)
 
-A vSwitch — a layer-2 network between dedicated servers (and optionally Hetzner Cloud networks). Destroying it cancels the vSwitch, by default immediately; a cancelled vSwitch disappears from state.
+A vSwitch — a layer-2 network between dedicated servers (and optionally Hetzner Cloud networks). Destroying it cancels the vSwitch, by default immediately. A cancelled vSwitch disappears from state.
+
+~> Use either an explicit `servers` set on `hetznerrobot_vswitch` or individual `hetznerrobot_vswitch_server` resources. An empty set detaches every server. Switching owners in one apply can disconnect servers even when the planned set looks unchanged.
+
+**To individual memberships** — omit `servers` and apply. Then add one resource per existing attachment and import each as `<vswitch_id>/<server_number>` before applying again.
+
+**Back to a complete set** — keep `servers` omitted and replace the membership resources with `removed` blocks using `lifecycle { destroy = false }`. Check the plan for forget operations only and apply. Once the individual bindings have left state, remove those blocks and set `servers` to the full list. Review the plan before applying.
+
+Robot limits [vSwitch detail reads](https://robot.hetzner.com/doc/webservice/en.html#get-vswitch-vswitch-id) to 500 per hour and attachment and detachment requests to 100 each per hour. Each individual membership reads the entire vSwitch on refresh. Preflight checks and polling add more requests. Prefer a single `servers` set for larger groups when one configuration owns every attachment.
 
 ## Example Usage
 
@@ -34,7 +46,7 @@ resource "hetznerrobot_vswitch" "backend" {
 ### Optional
 
 - `cancellation_date` (String) Used on destroy only: the date (`yyyy-MM-dd`) the vSwitch is cancelled to, or `now` (the default).
-- `servers` (Set of Number) Numbers of the servers attached to the vSwitch. Left out, the attached servers are not managed; `[]` detaches all of them. Joining takes a while — the apply waits until every server is `ready`.
+- `servers` (Set of Number) Numbers of the servers attached to the vSwitch. Left out, the attached servers are not managed; `[]` detaches all of them. Omit this argument when using `hetznerrobot_vswitch_server` on the same vSwitch. To switch back, first forget individual bindings without destroying them in a separate apply. The provider waits for the full set to be `ready`.
 
 ### Read-Only
 

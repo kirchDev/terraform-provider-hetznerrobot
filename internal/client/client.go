@@ -54,8 +54,23 @@ type Client struct {
 	// sbInterval spaces Storage Box writes; tests shrink it.
 	sbInterval time.Duration
 
-	mu          sync.Mutex
-	lastSBWrite time.Time
+	mu           sync.Mutex
+	lastSBWrite  time.Time
+	vswitchLocks sync.Map // int64 -> chan struct{}, per configured client
+}
+
+// LockVSwitch serializes changes to one vSwitch through their asynchronous
+// completion. Concurrent membership resources would otherwise all retry their
+// writes while the first operation is still in progress.
+func (c *Client) LockVSwitch(ctx context.Context, id int64) (func(), error) {
+	v, _ := c.vswitchLocks.LoadOrStore(id, make(chan struct{}, 1))
+	ch := v.(chan struct{})
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // New constructs a Client. An empty endpoint falls back to DefaultEndpoint.

@@ -26,11 +26,12 @@ const storageBoxNote = "\n\n~> **Deprecated:** Hetzner now limits these Robot en
 	"of a dedicated server. Keep that box in Robot. For standalone boxes, use the " +
 	"[Hetzner Console API](https://docs.hetzner.cloud/reference/hetzner#storage-boxes) or the `hcloud` provider. " +
 	"See the [Storage Box FAQ](https://docs.hetzner.com/storage/storage-box/faq/faq/) for the migration. " +
-	"If a standalone box or the parent of a managed object disappears from Robot, verify the migration in Console " +
-	"before removing the Robot binding from state. Robot limits Storage Box writes to one request per five seconds. " +
+	"A missing parent or a generic 404 proves neither migration nor deletion of a child. Only migrate a standalone " +
+	"box after confirming it and its managed children in Console. Import supported objects and review the plan " +
+	"before forgetting the Robot bindings without destroying anything. Robot limits writes to one request per five seconds. " +
 	"The provider waits between writes."
 
-const storageBoxListNote = " A successful empty array means the box has no entries. " +
+const storageBoxListNote = " An empty array (`200 []`) means the box has no entries. " +
 	"An HTTP 404, a null response or an entry without an identifier is an error. " +
 	"Check access to the box before using this list to drive other resources."
 

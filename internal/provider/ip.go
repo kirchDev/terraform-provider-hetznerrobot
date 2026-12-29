@@ -140,11 +140,12 @@ const (
 // shutdown, so the rendered docs show it as well as plan and apply.
 func trafficDeprecationNote(what string) string {
 	return "\n\n~> **Deprecated:** Hetzner removes traffic warnings from the Robot webservice on " + trafficCutoff +
-		". Upgrade to this transition release before that date. If upgrading on or after the cutoff, remove " +
-		"the four `traffic_*` arguments before applying. An older release may already have stored `false` " +
-		"or `null` in place of the previous values. When a field disappears, this release keeps its last " +
-		"reported value in existing state with a warning. " +
-		"New or changed values for missing fields are rejected before any write. " + what
+		". Pin an exact version until the resource has left state. Before the cutoff, `= 0.2.0` supports " +
+		"migration while Robot still returns all four fields. Once any field is missing or the cutoff arrives, " +
+		"remove all four `traffic_*` arguments and references. Before refreshing or applying, pin the exact " +
+		"published version of this transition release. It preserves missing values in existing state with " +
+		"a warning and rejects new or changed values for missing fields before writing. It cannot recover " +
+		"values that v0.2.0 already replaced with `false` or `null`. " + what
 }
 
 func trafficAttrs() map[string]schema.Attribute {
@@ -269,10 +270,9 @@ func (r *ipResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 			"created here (order one with `hetznerrobot_server_addon_order`). Destroying the resource only forgets the IP; " +
 			"cancel it with `hetznerrobot_ip_cancellation`. A server's IPv6 addresses are a /64 subnet: manage their " +
 			"traffic warnings with `hetznerrobot_subnet`." +
-			trafficDeprecationNote("They are the only setting of this resource, so it will be removed in the next "+
-				"breaking release: read the IP with the `hetznerrobot_ip` data source instead. Remove the resource "+
-				"block before upgrading to that release — that only forgets the IP; the release without the resource "+
-				"cannot read it from state any more."),
+			trafficDeprecationNote("The next breaking release drops this resource. Read the IP with the "+
+				"`hetznerrobot_ip` data source, remove the resource block, review the plan and apply before "+
+				"upgrading. Removing the resource only forgets the IP."),
 		DeprecationMessage: "Hetzner removes traffic warnings, the only setting of this resource, from the Robot webservice on " +
 			trafficCutoff + ". Use the hetznerrobot_ip data source instead, and remove the resource block before upgrading to the " +
 			"release that drops it — removing it only forgets the IP.",

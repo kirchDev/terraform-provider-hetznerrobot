@@ -11,8 +11,8 @@
 //   - Errors are {"error": {"status", "code", "message"}}; INVALID_INPUT adds
 //     "missing" and "invalid", RATE_LIMIT_EXCEEDED (a 403) "max_request" and
 //     "interval".
-//   - A collection without entries is a 404 (NOT_FOUND, "No … found"), not an
-//     empty array — GetList turns that into an empty slice.
+//   - Some collections signal an empty result with a documented 404 code.
+//     Storage Box snapshot and sub-account lists require an array even when empty.
 //   - Three failed logins block the calling IP for ten minutes, so a 401 is
 //     never retried.
 package client
@@ -145,11 +145,10 @@ func SendObject[T any](ctx context.Context, c *Client, method, path, key string,
 	return Unwrap[T](raw, key)
 }
 
-// GetList reads a collection wrapped as [{"<key>": {…}}, …]. The API answers an
-// empty collection with a 404, which comes back as an empty slice. A top-level
-// collection (/server, /storagebox) uses its own code for that ("No server
-// found" is SERVER_NOT_FOUND). Storage Box child collections require an
-// array. No 404 there confirms the loss of a snapshot or sub-account.
+// GetList reads a collection wrapped as [{"<key>": {…}}, …]. Recognized empty
+// responses include SERVER_NOT_FOUND on /server and STORAGEBOX_NOT_FOUND on
+// /storagebox. For snapshots and sub-accounts, 200 [] is an empty list.
+// A 404 on either child list is an error and cannot establish a migration.
 func GetList[T any](ctx context.Context, c *Client, path, key string, query url.Values) ([]T, error) {
 	raw, err := c.Do(ctx, http.MethodGet, path, query, nil)
 	if (!strings.HasPrefix(path, "/storagebox") && NotFound(err, "NOT_FOUND")) ||

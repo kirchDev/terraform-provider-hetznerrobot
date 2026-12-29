@@ -31,12 +31,14 @@ Your dedicated servers declared in HCL and reconciled by OpenTofu — not clicke
 
 ## 📦 Install & run
 
+This example pins [v0.2.0](https://github.com/kirchDev/terraform-provider-hetznerrobot/releases/tag/v0.2.0). If your state contains `hetznerrobot_ip` or `hetznerrobot_subnet` resources, [check the migration steps](#traffic-warnings) before running a plan. The constraint `~> 0.1` allows later 0.x releases that may no longer recognize those resources.
+
 ```hcl
 terraform {
   required_providers {
     hetznerrobot = {
       source  = "kirchdev/hetznerrobot"
-      version = "~> 0.1"
+      version = "= 0.2.0"
     }
   }
 }
@@ -77,7 +79,8 @@ tofu plan
 - **🔁 One-shot actions as resources** — resets and Wake on LAN run on create and again whenever their `triggers` change; boot configurations survive the reboot that consumes them without planning a re-activation.
 - **🧭 Import everything** — by the natural key (`server_number`, IP, fingerprint, `<storagebox_id>/<name>`, transaction id).
 - **🎯 Only real changes** — Optional + Computed settings keep their live value when left out of the configuration.
-- **⏱️ Honours the limits** — empty collections (Robot's 404) read as empty lists, Storage Box writes keep Robot's 5-second spacing, failed logins and non-idempotent writes are never retried.
+- **⏱️ Honours the limits** — Storage Box writes keep Robot's 5-second spacing. Failed logins and non-idempotent writes are never retried.
+- **Collection reads** — a 404 indicates an empty list only where Robot documents that response, such as `404 SERVER_NOT_FOUND` on `GET /server`. An empty Storage Box snapshot or sub-account list requires `200 []`.
 - **🚀 OpenTofu & Terraform** — published as `kirchdev/hetznerrobot` on both registries.
 
 ## 🗺️ Coverage
@@ -112,15 +115,15 @@ tofu plan
 
 ### Traffic warnings
 
-**Before 12 January 2027**, upgrade to this transition release while [Robot still reports the warning settings](https://robot.hetzner.com/doc/webservice/en.html#post-ip-ip). Save any thresholds you need and migrate the resources below.
+**Before 12 January 2027**, save any thresholds you need while [Robot still reports the warning settings](https://robot.hetzner.com/doc/webservice/en.html#post-ip-ip). If all four fields are present, you can complete the steps below with `version = "= 0.2.0"`. Keep a newer compatible version pinned if you already use one.
 
-**On or after 12 January 2027**, upgrade to a release that still supports these resources before the next apply. Remove all four obsolete `traffic_*` arguments and references first. With the fields missing, v0.2.0 can store `false` and `null` during refresh and try to POST the configured values again. An upgrade cannot recover overwritten values.
+**On or after 12 January 2027, or as soon as any field disappears**, v0.2.0 can overwrite saved settings with `false` or `null` during refresh and try to write them again. An upgrade cannot recover overwritten values. Before the next plan or apply, remove all four obsolete arguments and references. Pin the exact published version of the transition release whose [release notes](https://github.com/kirchDev/terraform-provider-hetznerrobot/releases) confirm that it retains missing values and still supports both resources. If it is not yet available in your registry, wait before refreshing state or applying.
 
 1. While using a release that still knows the deprecated `hetznerrobot_ip` and `hetznerrobot_subnet` resources, replace references with the matching [IP](docs/data-sources/ip.md) or [subnet](docs/data-sources/subnet.md) data source. Remove dependencies on `traffic_warnings`, `traffic_hourly`, `traffic_daily` and `traffic_monthly`. The separate `hetznerrobot_traffic` usage query remains available.
 2. Remove those two kinds of resource blocks, review the plan and apply. Their destroy operation only forgets the address. It never cancels an IP or subnet.
-3. Upgrade to the breaking release only after the resources have left state. It will no longer be able to read them.
+3. Check that neither resource remains in state. Only then relax the exact version pin. The [separate breaking change](https://github.com/kirchDev/terraform-provider-hetznerrobot/pull/21) can merge only after the transition release has shipped and no earlier than 12 January 2027. A provider without those resources cannot read their state.
 
-During the transition, data sources and new imports return `null` for each absent field. Existing resources retain the last reported value with a warning so refresh cannot cause repeated writes. A change to an unavailable field fails before a write.
+In the full transition release, data sources and new imports return `null` for each absent field. Existing resources retain the last reported value with a warning so refresh cannot cause repeated writes. A change to an unavailable field fails before a write.
 
 ### Changing vSwitch membership management
 
@@ -146,7 +149,7 @@ Robot permits 500 [detail reads](https://robot.hetzner.com/doc/webservice/en.htm
 
 - **rDNS** — [`allow_overwrite = false`](docs/resources/rdns.md) uses Robot's create-only request. On `RDNS_ALREADY_EXISTS`, check the PTR and import it by IP to manage it. Existing configurations and imports default to `true`. Choosing `false` after import produces a one-time state update. Only changing `ptr` sends an update.
 - **Separate MAC** — [`data.hetznerrobot_ip_mac`](docs/data-sources/ip_mac.md) distinguishes unsupported addresses (`available = false`) from eligible ones without an assignment (`available = true`, `mac = null`). The lookup never creates a MAC.
-- **Storage Boxes** — keep the included 100 GB BX10 in Robot. [Standalone boxes moved to Hetzner Console](https://docs.hetzner.com/storage/storage-box/faq/faq/). For those, first verify the box and its children in Console, import supported objects into the appropriate provider and check the plan. Then forget the old Robot bindings without destroying the objects. A missing parent or an unexpected route error cannot confirm that a managed snapshot or sub-account was deleted. Snapshot and sub-account lists now surface generic 404 responses as errors. A successful empty array still returns an empty list.
+- **Storage Boxes** — keep the included 100 GB BX10 in Robot. Only migrate [standalone boxes](https://docs.hetzner.com/storage/storage-box/faq/faq/) after confirming the box and its managed children in Hetzner Console. Import supported objects into the appropriate provider and check the plan. Then forget the old Robot bindings without destroying the objects. A missing parent or a generic 404 proves neither migration nor deletion. For snapshots and sub-accounts, `200 []` means an empty list. A 404 is an error.
 - **Order lookups** — the [standard](docs/data-sources/server_order.md), [auction](docs/data-sources/server_market_order.md) and [add-on](docs/data-sources/server_addon_order.md) data sources read an existing transaction once. They require ordering access and never submit an order. Switch to the delivered object's identifier before the 30-day lookup window expires.
 
 ## 🧪 Test status

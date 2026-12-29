@@ -81,10 +81,9 @@ func (r *subnetResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 		MarkdownDescription: "An IPv4 or IPv6 subnet of a server, adopted to manage its traffic warnings. Subnets cannot be " +
 			"created here (order one with `hetznerrobot_server_addon_order`). Destroying the resource only forgets the subnet; " +
 			"cancel it with `hetznerrobot_subnet_cancellation`." +
-			trafficDeprecationNote("They are the only setting of this resource, so it will be removed in the next "+
-				"breaking release: read the subnet with the `hetznerrobot_subnet` data source instead. Remove the "+
-				"resource block before upgrading to that release — that only forgets the subnet; the release without "+
-				"the resource cannot read it from state any more."),
+			trafficDeprecationNote("The next breaking release drops this resource. Read the subnet with the "+
+				"`hetznerrobot_subnet` data source, remove the resource block, review the plan and apply before "+
+				"upgrading. Removing the resource only forgets the subnet."),
 		DeprecationMessage: "Hetzner removes traffic warnings, the only setting of this resource, from the Robot webservice on " +
 			trafficCutoff + ". Use the hetznerrobot_subnet data source instead, and remove the resource block before upgrading to the " +
 			"release that drops it — removing it only forgets the subnet.",

@@ -27,3 +27,7 @@ nodeLinker: isolated
 # additionally fetches the pnpm version pinned in package.json's packageManager
 # field, which is the closest match to the old packageManagerStrict: true plus
 # packageManagerStrictVersion: false. Setting pmOnFail here would only weaken that.
+
+permissions:
+  taze:
+    skills: false

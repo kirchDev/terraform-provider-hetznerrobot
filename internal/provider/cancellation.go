@@ -50,10 +50,20 @@ type apiCancellation struct {
 	EarliestCancellationDate client.FlexString   `json:"earliest_cancellation_date"`
 	Cancelled                bool                `json:"cancelled"`
 	ReservationPossible      bool                `json:"reservation_possible"`
-	Reserved                 bool                `json:"reserved"`
+	Reserved                 *bool               `json:"reserved"`
+	Reservation              bool                `json:"reservation"`
 	CancellationDate         client.FlexString   `json:"cancellation_date"`
 	CancellationDateDash     client.FlexString   `json:"cancellation-date"`
 	CancellationReason       client.StringOrList `json:"cancellation_reason"`
+}
+
+// GET lists "reservation" in the field table. Its example and POST use
+// "reserved". Prefer an explicit value under the latter key, even false.
+func (c apiCancellation) reserved() bool {
+	if c.Reserved != nil {
+		return *c.Reserved
+	}
+	return c.Reservation
 }
 
 func (c apiCancellation) date() types.String {
@@ -95,6 +105,7 @@ type serverCancellationModel struct {
 	Reserved                 types.Bool   `tfsdk:"reserved"`
 	ReservationPossible      types.Bool   `tfsdk:"reservation_possible"`
 	ServerIP                 types.String `tfsdk:"server_ip"`
+	ServerIPv6Net            types.String `tfsdk:"server_ipv6_net"`
 	ServerName               types.String `tfsdk:"server_name"`
 }
 
@@ -111,15 +122,16 @@ func (m *serverCancellationModel) fill(c apiCancellation) {
 	}
 	// An import learns a reservation from `reserved`; without one, null and
 	// false mean the same, and null matches a configuration that leaves it out.
-	if importing && c.Reserved {
+	if importing && c.reserved() {
 		m.ReserveLocation = types.BoolValue(true)
 	}
 	m.EffectiveDate = c.date()
 	m.EarliestCancellationDate = flexStr(c.EarliestCancellationDate)
 	m.Cancelled = types.BoolValue(c.Cancelled)
-	m.Reserved = types.BoolValue(c.Reserved)
+	m.Reserved = types.BoolValue(c.reserved())
 	m.ReservationPossible = types.BoolValue(c.ReservationPossible)
 	m.ServerIP = flexStr(c.ServerIP)
+	m.ServerIPv6Net = flexStr(c.ServerIPv6Net)
 	m.ServerName = flexStr(c.ServerName)
 }
 
@@ -156,6 +168,7 @@ func (r *serverCancellationResource) Schema(_ context.Context, _ resource.Schema
 			"reserved":                   computedBool("Whether the location will be reserved after the cancellation."),
 			"reservation_possible":       computedBool("Whether the location can be reserved."),
 			"server_ip":                  computedStr("Main IP address of the server."),
+			"server_ipv6_net":            computedStr("Main IPv6 network of the server."),
 			"server_name":                computedStr("Name of the server."),
 		},
 	}
@@ -187,7 +200,7 @@ func (r *serverCancellationResource) Read(ctx context.Context, req resource.Read
 		return
 	}
 	got, err := client.GetObject[apiCancellation](ctx, r.client, serverCancellationPath(state.ServerNumber.ValueInt64()), "cancellation", nil)
-	if client.NotFound(err) {
+	if client.NotFound(err, "SERVER_NOT_FOUND") {
 		// The server is gone — cancelled "now", or its date has passed. That is
 		// the cancellation done, not undone: removing it would plan a new one
 		// against a server that no longer exists.
@@ -228,7 +241,7 @@ func (r *serverCancellationResource) Delete(ctx context.Context, req resource.De
 		return
 	}
 	err := r.client.Send(ctx, http.MethodDelete, serverCancellationPath(state.ServerNumber.ValueInt64()), nil, nil)
-	if err != nil && !client.NotFound(err) {
+	if err != nil && !client.NotFound(err, "SERVER_NOT_FOUND") {
 		resp.Diagnostics.AddError("Error withdrawing server cancellation", err.Error())
 	}
 }
@@ -250,6 +263,7 @@ type serverCancellationDataSource struct{ dataSourceBase }
 type serverCancellationDSModel struct {
 	ServerNumber             types.Int64  `tfsdk:"server_number"`
 	ServerIP                 types.String `tfsdk:"server_ip"`
+	ServerIPv6Net            types.String `tfsdk:"server_ipv6_net"`
 	ServerName               types.String `tfsdk:"server_name"`
 	EarliestCancellationDate types.String `tfsdk:"earliest_cancellation_date"`
 	Cancelled                types.Bool   `tfsdk:"cancelled"`
@@ -271,6 +285,7 @@ func (d *serverCancellationDataSource) Schema(_ context.Context, _ datasource.Sc
 		Attributes: map[string]dschema.Attribute{
 			"server_number":              dsRequiredInt("Server number."),
 			"server_ip":                  dsStr("Main IP address of the server."),
+			"server_ipv6_net":            dsStr("Main IPv6 network of the server."),
 			"server_name":                dsStr("Name of the server."),
 			"earliest_cancellation_date": dsStr("Earliest possible cancellation date."),
 			"cancelled":                  dsBool("Whether a cancellation is active."),
@@ -295,11 +310,12 @@ func (d *serverCancellationDataSource) Read(ctx context.Context, req datasource.
 		return
 	}
 	cfg.ServerIP = flexStr(c.ServerIP)
+	cfg.ServerIPv6Net = flexStr(c.ServerIPv6Net)
 	cfg.ServerName = flexStr(c.ServerName)
 	cfg.EarliestCancellationDate = flexStr(c.EarliestCancellationDate)
 	cfg.Cancelled = types.BoolValue(c.Cancelled)
 	cfg.ReservationPossible = types.BoolValue(c.ReservationPossible)
-	cfg.Reserved = types.BoolValue(c.Reserved)
+	cfg.Reserved = types.BoolValue(c.reserved())
 	cfg.CancellationDate = c.date()
 	cfg.CancellationReasons = stringList(c.CancellationReason.Values())
 	cfg.CancellationReason = c.reason()
@@ -328,6 +344,25 @@ func (k addrCancellationKind) path(ip string) string {
 
 func (k addrCancellationKind) read(ctx context.Context, c *client.Client, ip string) (apiCancellation, error) {
 	return client.GetObject[apiCancellation](ctx, c, k.path(ip), "cancellation", nil)
+}
+
+// Robot documents IP_NOT_FOUND on both cancellation routes. If the subnet
+// route instead uses the detail endpoint's SUBNET_NOT_FOUND, verify there
+// before treating the cancellation as completed or its withdrawal as done.
+func (k addrCancellationKind) checkMissing(ctx context.Context, c *client.Client, ip string, err error) (bool, error) {
+	if client.NotFound(err, "IP_NOT_FOUND") {
+		return true, nil
+	}
+	if k.subnet && client.NotFound(err, "SUBNET_NOT_FOUND") {
+		_, detailErr := readSubnet(ctx, c, ip)
+		if client.NotFound(detailErr, "SUBNET_NOT_FOUND") {
+			return true, nil
+		}
+		if detailErr != nil {
+			return false, fmt.Errorf("%w (checking subnet: %w)", err, detailErr)
+		}
+	}
+	return false, err
 }
 
 // addrCancellationModel serves both resources; mask stays null for an IP.
@@ -447,8 +482,10 @@ func (r *addrCancellationResource) Read(ctx context.Context, req resource.ReadRe
 	if !ok {
 		return
 	}
-	got, err := r.kind.read(ctx, r.client, state.IP.ValueString())
-	if client.NotFound(err) {
+	ip := state.IP.ValueString()
+	got, err := r.kind.read(ctx, r.client, ip)
+	missing, err := r.kind.checkMissing(ctx, r.client, ip, err)
+	if missing {
 		// Gone after the cancellation took effect: done, not undone.
 		if !state.Cancelled.ValueBool() {
 			resp.State.RemoveResource(ctx)
@@ -475,8 +512,9 @@ func (r *addrCancellationResource) Delete(ctx context.Context, req resource.Dele
 	if !ok {
 		return
 	}
-	err := r.client.Send(ctx, http.MethodDelete, r.kind.path(state.IP.ValueString()), nil, nil)
-	if err != nil && !client.NotFound(err) {
+	ip := state.IP.ValueString()
+	err := r.client.Send(ctx, http.MethodDelete, r.kind.path(ip), nil, nil)
+	if _, err := r.kind.checkMissing(ctx, r.client, ip, err); err != nil {
 		resp.Diagnostics.AddError("Error withdrawing "+r.kind.what+" cancellation", err.Error())
 	}
 }

@@ -123,7 +123,9 @@ func bootKeyFingerprints(raw []json.RawMessage) []string {
 	for _, r := range raw {
 		var s string
 		if json.Unmarshal(r, &s) == nil {
-			out = append(out, s)
+			if s != "" {
+				out = append(out, s)
+			}
 			continue
 		}
 		var wrapped struct {
@@ -261,10 +263,10 @@ func (r *bootResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	}
 	got, err := client.GetObject[apiBootConfig](ctx, r.client, bootPath(v.ServerNumber.ValueInt64(), r.kind.name), r.kind.name, nil)
 	switch {
-	case client.HasCode(err, "SERVER_NOT_FOUND"):
+	case client.NotFound(err, "SERVER_NOT_FOUND"):
 		resp.State.RemoveResource(ctx)
 		return
-	case client.HasCode(err, "BOOT_NOT_AVAILABLE"):
+	case client.NotFound(err, "BOOT_NOT_AVAILABLE"):
 		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("active"), false)...)
 		return
 	case err != nil:
@@ -298,7 +300,7 @@ func (r *bootResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 	}
 	p := bootPath(v.ServerNumber.ValueInt64(), r.kind.name)
 	got, err := client.GetObject[apiBootConfig](ctx, r.client, p, r.kind.name, nil)
-	if client.NotFound(err) {
+	if client.NotFound(err, "SERVER_NOT_FOUND", "BOOT_NOT_AVAILABLE") {
 		return
 	}
 	if err != nil {
@@ -308,7 +310,7 @@ func (r *bootResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 	if !got.Active {
 		return // already used up by a boot; nothing to deactivate
 	}
-	if err := r.client.Send(ctx, http.MethodDelete, p, nil, nil); err != nil && !client.NotFound(err) {
+	if err := r.client.Send(ctx, http.MethodDelete, p, nil, nil); err != nil && !client.NotFound(err, "SERVER_NOT_FOUND", "BOOT_NOT_AVAILABLE") {
 		resp.Diagnostics.AddError("Error deactivating "+r.kind.name+" boot configuration", err.Error())
 	}
 }
@@ -353,18 +355,24 @@ func NewBootDataSource() datasource.DataSource { return &bootDataSource{} }
 type bootDataSource struct{ dataSourceBase }
 
 type bootDSModel struct {
-	ServerNumber  types.Int64 `tfsdk:"server_number"`
-	RescueOS      types.List  `tfsdk:"rescue_os"`
-	RescueActive  types.Bool  `tfsdk:"rescue_active"`
-	LinuxDists    types.List  `tfsdk:"linux_dists"`
-	LinuxLangs    types.List  `tfsdk:"linux_langs"`
-	LinuxActive   types.Bool  `tfsdk:"linux_active"`
-	VNCDists      types.List  `tfsdk:"vnc_dists"`
-	VNCLangs      types.List  `tfsdk:"vnc_langs"`
-	VNCActive     types.Bool  `tfsdk:"vnc_active"`
-	WindowsOS     types.List  `tfsdk:"windows_os"`
-	WindowsLangs  types.List  `tfsdk:"windows_langs"`
-	WindowsActive types.Bool  `tfsdk:"windows_active"`
+	ServerIP             types.String `tfsdk:"server_ip"`
+	ServerIPv6Net        types.String `tfsdk:"server_ipv6_net"`
+	RescueAuthorizedKeys types.List   `tfsdk:"rescue_authorized_keys"`
+	RescueHostKeys       types.List   `tfsdk:"rescue_host_keys"`
+	LinuxAuthorizedKeys  types.List   `tfsdk:"linux_authorized_keys"`
+	LinuxHostKeys        types.List   `tfsdk:"linux_host_keys"`
+	ServerNumber         types.Int64  `tfsdk:"server_number"`
+	RescueOS             types.List   `tfsdk:"rescue_os"`
+	RescueActive         types.Bool   `tfsdk:"rescue_active"`
+	LinuxDists           types.List   `tfsdk:"linux_dists"`
+	LinuxLangs           types.List   `tfsdk:"linux_langs"`
+	LinuxActive          types.Bool   `tfsdk:"linux_active"`
+	VNCDists             types.List   `tfsdk:"vnc_dists"`
+	VNCLangs             types.List   `tfsdk:"vnc_langs"`
+	VNCActive            types.Bool   `tfsdk:"vnc_active"`
+	WindowsOS            types.List   `tfsdk:"windows_os"`
+	WindowsLangs         types.List   `tfsdk:"windows_langs"`
+	WindowsActive        types.Bool   `tfsdk:"windows_active"`
 }
 
 func (d *bootDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -377,18 +385,24 @@ func (d *bootDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, r
 			"versions and languages its boot configurations accept, and which configuration is pending. While a " +
 			"configuration is active, Robot reports only its chosen value instead of the full list. Passwords are never exposed.",
 		Attributes: map[string]dschema.Attribute{
-			"server_number":  dsRequiredInt("Server to read."),
-			"rescue_os":      dsStrList("Rescue Systems (`os` of `hetznerrobot_boot_rescue`)."),
-			"rescue_active":  dsBool("Whether the Rescue System is pending."),
-			"linux_dists":    dsStrList("Distributions of the Linux installation."),
-			"linux_langs":    dsStrList("Languages of the Linux installation."),
-			"linux_active":   dsBool("Whether a Linux installation is pending."),
-			"vnc_dists":      dsStrList("Distributions of the VNC installation."),
-			"vnc_langs":      dsStrList("Languages of the VNC installation."),
-			"vnc_active":     dsBool("Whether a VNC installation is pending."),
-			"windows_os":     dsStrList("Windows versions (needs the Windows addon; empty when it is not available)."),
-			"windows_langs":  dsStrList("Languages of the Windows installation."),
-			"windows_active": dsBool("Whether a Windows installation is pending."),
+			"server_number":          dsRequiredInt("Server to read."),
+			"server_ip":              dsStr("Main IP address of the server, if reported."),
+			"server_ipv6_net":        dsStr("Main IPv6 network of the server, if reported."),
+			"rescue_authorized_keys": dsStrList("Authorized SSH key fingerprints reported for the Rescue System."),
+			"rescue_host_keys":       dsStrList("SSH host key fingerprints reported for the Rescue System."),
+			"linux_authorized_keys":  dsStrList("Authorized SSH key fingerprints reported for the Linux installation."),
+			"linux_host_keys":        dsStrList("SSH host key fingerprints reported for the Linux installation."),
+			"rescue_os":              dsStrList("Rescue Systems (`os` of `hetznerrobot_boot_rescue`)."),
+			"rescue_active":          dsBool("Whether the Rescue System is pending."),
+			"linux_dists":            dsStrList("Distributions of the Linux installation."),
+			"linux_langs":            dsStrList("Languages of the Linux installation."),
+			"linux_active":           dsBool("Whether a Linux installation is pending."),
+			"vnc_dists":              dsStrList("Distributions of the VNC installation."),
+			"vnc_langs":              dsStrList("Languages of the VNC installation."),
+			"vnc_active":             dsBool("Whether a VNC installation is pending."),
+			"windows_os":             dsStrList("Windows versions (needs the Windows addon; empty when it is not available)."),
+			"windows_langs":          dsStrList("Languages of the Windows installation."),
+			"windows_active":         dsBool("Whether a Windows installation is pending."),
 		},
 	}
 }
@@ -417,6 +431,19 @@ func (d *bootDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 		return *c
 	}
 	rescue, linux, vnc, windows := or(got.Rescue), or(got.Linux), or(got.VNC), or(got.Windows)
+	// The same addresses occur on each available mode. Any mode can be null.
+	for _, mode := range []apiBootConfig{rescue, linux, vnc, windows} {
+		if mode.ServerIP != "" && cfg.ServerIP.IsNull() {
+			cfg.ServerIP = types.StringValue(mode.ServerIP)
+		}
+		if mode.ServerIPv6Net != "" && cfg.ServerIPv6Net.IsNull() {
+			cfg.ServerIPv6Net = types.StringValue(mode.ServerIPv6Net)
+		}
+	}
+	cfg.RescueAuthorizedKeys = stringList(bootKeyFingerprints(rescue.AuthorizedKey))
+	cfg.RescueHostKeys = stringList(bootKeyFingerprints(rescue.HostKey))
+	cfg.LinuxAuthorizedKeys = stringList(bootKeyFingerprints(linux.AuthorizedKey))
+	cfg.LinuxHostKeys = stringList(bootKeyFingerprints(linux.HostKey))
 	cfg.RescueOS, cfg.RescueActive = stringList(rescue.OS.Values()), types.BoolValue(rescue.Active)
 	cfg.LinuxDists, cfg.LinuxLangs, cfg.LinuxActive = stringList(linux.Dist.Values()), stringList(linux.Lang.Values()), types.BoolValue(linux.Active)
 	cfg.VNCDists, cfg.VNCLangs, cfg.VNCActive = stringList(vnc.Dist.Values()), stringList(vnc.Lang.Values()), types.BoolValue(vnc.Active)

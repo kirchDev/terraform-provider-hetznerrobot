@@ -68,6 +68,7 @@ const (
 func newMockRobot(t *testing.T) *mockRobot {
 	t.Helper()
 	m := &mockRobot{t: t, tables: map[string]map[string]map[string]any{}, nextID: 1000}
+	seedAccount(m)
 	for _, s := range mockSeeds {
 		s(m)
 	}

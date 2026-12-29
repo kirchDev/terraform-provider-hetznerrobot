@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/kirchDev/terraform-provider-hetznerrobot/internal/client"
@@ -35,6 +36,11 @@ type rdnsModel struct {
 	PTR types.String `tfsdk:"ptr"`
 }
 
+type rdnsResourceModel struct {
+	rdnsModel
+	AllowOverwrite types.Bool `tfsdk:"allow_overwrite"`
+}
+
 func (m *rdnsModel) fill(e apiRDNS) {
 	m.IP = types.StringValue(e.IP)
 	m.PTR = types.StringValue(e.PTR)
@@ -49,18 +55,27 @@ func (r *rdnsResource) Metadata(_ context.Context, req resource.MetadataRequest,
 func (r *rdnsResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "The reverse DNS (PTR) entry of an IPv4 address or of an address inside an IPv6 subnet. " +
-			"Creating it overwrites an entry that already exists; destroying it deletes the entry.",
+			"By default creation overwrites an existing entry. Set `allow_overwrite = false` to fail if an entry " +
+			"already exists, then import it by IP if you want to manage it. Import and older state default to `true`. " +
+			"If you configured `false`, the first apply after import records that choice locally without changing " +
+			"the PTR unless you also change `ptr`. Destroy deletes the managed entry.",
 		Attributes: map[string]schema.Attribute{
 			"ip":  reqStrNew("IP address the entry belongs to."),
 			"ptr": reqStr("PTR record, e.g. `server1.example.com`."),
+			"allow_overwrite": schema.BoolAttribute{
+				MarkdownDescription: "Whether to overwrite an existing PTR on create. Defaults to `true` for compatibility. " +
+					"With `false`, Robot checks for conflicts atomically. Updating a managed PTR is always allowed. Changing this flag alone sends no write.",
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(true),
+			},
 		},
 	}
 }
 
-// write creates or updates the entry. POST /rdns/{ip} is an upsert (201 on
-// create, 200 on update), so create and update share it.
-func (r *rdnsResource) write(ctx context.Context, plan *rdnsModel) error {
-	got, err := client.SendObject[apiRDNS](ctx, r.client, http.MethodPost, rdnsPath(plan.IP.ValueString()), "rdns",
+// PUT rejects an existing record atomically. POST creates or updates it.
+func (r *rdnsResource) write(ctx context.Context, method string, plan *rdnsResourceModel) error {
+	got, err := client.SendObject[apiRDNS](ctx, r.client, method, rdnsPath(plan.IP.ValueString()), "rdns",
 		url.Values{"ptr": {plan.PTR.ValueString()}})
 	if err != nil {
 		return err
@@ -70,12 +85,21 @@ func (r *rdnsResource) write(ctx context.Context, plan *rdnsModel) error {
 }
 
 func (r *rdnsResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	var plan rdnsModel
+	var plan rdnsResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.write(ctx, &plan); err != nil {
+	method := http.MethodPost
+	if !plan.AllowOverwrite.ValueBool() {
+		method = http.MethodPut
+	}
+	if err := r.write(ctx, method, &plan); err != nil {
+		if client.Conflict(err, "RDNS_ALREADY_EXISTS") {
+			resp.Diagnostics.AddError("Reverse DNS entry already exists", err.Error()+
+				". Import the existing record by its IP address ("+plan.IP.ValueString()+") to manage it.")
+			return
+		}
 		resp.Diagnostics.AddError("Error creating reverse DNS entry", err.Error())
 		return
 	}
@@ -83,13 +107,13 @@ func (r *rdnsResource) Create(ctx context.Context, req resource.CreateRequest, r
 }
 
 func (r *rdnsResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	var state rdnsModel
+	var state rdnsResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	got, err := client.GetObject[apiRDNS](ctx, r.client, rdnsPath(state.IP.ValueString()), "rdns", nil)
-	if client.NotFound(err) { // RDNS_NOT_FOUND, or IP_NOT_FOUND once the IP is gone
+	if client.NotFound(err, "RDNS_NOT_FOUND", "IP_NOT_FOUND") {
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -98,30 +122,41 @@ func (r *rdnsResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		return
 	}
 	state.fill(got)
+	if state.AllowOverwrite.IsNull() {
+		// An import or state from before the option existed.
+		state.AllowOverwrite = types.BoolValue(true)
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
 func (r *rdnsResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan rdnsModel
+	var plan rdnsResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.write(ctx, &plan); err != nil {
-		resp.Diagnostics.AddError("Error updating reverse DNS entry", err.Error())
+	var ptr types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("ptr"), &ptr)...)
+	if resp.Diagnostics.HasError() {
 		return
+	}
+	if !plan.PTR.Equal(ptr) {
+		if err := r.write(ctx, http.MethodPost, &plan); err != nil {
+			resp.Diagnostics.AddError("Error updating reverse DNS entry", err.Error())
+			return
+		}
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
 func (r *rdnsResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state rdnsModel
+	var state rdnsResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	err := r.client.Send(ctx, http.MethodDelete, rdnsPath(state.IP.ValueString()), nil, nil)
-	if err != nil && !client.NotFound(err) {
+	if err != nil && !client.NotFound(err, "RDNS_NOT_FOUND", "IP_NOT_FOUND") {
 		resp.Diagnostics.AddError("Error deleting reverse DNS entry", err.Error())
 	}
 }

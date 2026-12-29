@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -19,8 +20,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -35,6 +34,24 @@ var (
 
 // vswitchTimeout bounds the wait for servers to join or leave a vSwitch.
 const vswitchTimeout = 10 * time.Minute
+
+const vswitchMembershipNote = "\n\n~> Use either an explicit `servers` set on `hetznerrobot_vswitch` " +
+	"or individual `hetznerrobot_vswitch_server` resources. An empty set detaches every server. " +
+	"Do not mix the two, even with `ignore_changes = [servers]`. This can keep the full set in the plan " +
+	"even when you omit `servers`.\n\n" +
+	"Switch owners in two steps to avoid an interruption. Separate provider configurations, including aliases, " +
+	"use different clients and share neither locks nor detach confirmations. Switching in one apply can cause " +
+	"a conflict or leave a server disconnected until a second apply, even if the first succeeds.\n\n" +
+	"**To individual memberships** — omit `servers` and apply. Then add one resource per existing attachment " +
+	"and import each as `<vswitch_id>/<server_number>` before applying again.\n\n" +
+	"**Back to a complete set** — keep `servers` omitted and replace the membership resources with `removed` " +
+	"blocks using `lifecycle { destroy = false }`. Check the plan for forget operations only and apply. " +
+	"Once the individual bindings have left state, remove those blocks and set `servers` to the full list. " +
+	"Review the plan before applying.\n\n" +
+	"Robot limits [vSwitch detail reads](https://robot.hetzner.com/doc/webservice/en.html#get-vswitch-vswitch-id) " +
+	"to 500 per hour and attachment and detachment requests to 100 each per hour. Each individual membership " +
+	"reads the entire vSwitch on refresh. Preflight checks and polling add more requests. " +
+	"Prefer a single `servers` set for larger groups when one configuration owns every attachment."
 
 // NewVSwitchResource manages a vSwitch and the servers attached to it.
 func NewVSwitchResource() resource.Resource { return &vswitchResource{} }
@@ -51,6 +68,9 @@ type apiVSwitch struct {
 	Server       []apiVSwitchServer       `json:"server"`
 	Subnet       []apiVSwitchSubnet       `json:"subnet"`
 	CloudNetwork []apiVSwitchCloudNetwork `json:"cloud_network"`
+
+	// Built only from a validated detail response, never from the summary list.
+	members map[int64]*apiVSwitchServer
 }
 
 type apiVSwitchServer struct {
@@ -156,7 +176,35 @@ func (m *vswitchDSModel) fill(v apiVSwitch) {
 func vswitchPath(id int64) string { return fmt.Sprintf("/vswitch/%d", id) }
 
 func readVSwitch(ctx context.Context, c *client.Client, id int64) (apiVSwitch, error) {
-	return client.GetObject[apiVSwitch](ctx, c, vswitchPath(id), "vswitch", nil)
+	return readVSwitchDetail(ctx, c, id, false)
+}
+
+func readVSwitchDetail(ctx context.Context, c *client.Client, id int64, parentRefresh bool) (apiVSwitch, error) {
+	v, err := client.GetObject[apiVSwitch](ctx, c, vswitchPath(id), "vswitch", nil)
+	if err != nil {
+		return apiVSwitch{}, err
+	}
+	// Only the parent resource can act on cancellation alone. Membership
+	// lookups still need the array, even if cancellation was scheduled.
+	if parentRefresh && v.Cancelled && id > 0 && v.ID == id && v.Server == nil {
+		return v, nil
+	}
+	// A missing or malformed array must never be treated as an empty set.
+	if id < 1 || v.ID != id || v.Server == nil {
+		return apiVSwitch{}, fmt.Errorf("incomplete membership data for vSwitch %d", id)
+	}
+	v.members = make(map[int64]*apiVSwitchServer, len(v.Server))
+	for i, server := range v.Server {
+		n := server.ServerNumber
+		if !n.Valid || n.Value < 1 {
+			return apiVSwitch{}, fmt.Errorf("response omitted a server number or returned an invalid one on vSwitch %d", id)
+		}
+		if v.members[n.Value] != nil {
+			return apiVSwitch{}, fmt.Errorf("duplicate server number %d on vSwitch %d", n.Value, id)
+		}
+		v.members[n.Value] = &v.Server[i]
+	}
+	return v, nil
 }
 
 // vswitchSend issues a write and repeats it while Robot is still applying the
@@ -164,31 +212,53 @@ func readVSwitch(ctx context.Context, c *client.Client, id int64) (apiVSwitch, e
 func vswitchSend(ctx context.Context, c *client.Client, method, path string, form url.Values) error {
 	return waitFor(ctx, vswitchTimeout, "the vSwitch to finish its previous change", func() (bool, error) {
 		err := c.Send(ctx, method, path, form, nil)
-		if client.HasCode(err, "VSWITCH_IN_PROCESS") {
+		if client.Conflict(err, "VSWITCH_IN_PROCESS") {
 			return false, nil
 		}
 		return true, err
 	})
 }
 
-// vswitchWaitReady waits until no attached server is "in process"; a server
-// that ended "failed" is an error.
-func vswitchWaitReady(ctx context.Context, c *client.Client, id int64) (apiVSwitch, error) {
+func (m vswitchModel) managesServers() bool {
+	return !m.Servers.IsUnknown() && !m.Servers.IsNull()
+}
+
+func (m vswitchModel) readAfterWrite(ctx context.Context, c *client.Client, id int64, numbers []int64) (apiVSwitch, error) {
+	if !m.managesServers() {
+		// Independently managed members can change or fail at any time.
+		return readVSwitch(ctx, c, id)
+	}
+	return vswitchWaitReady(ctx, c, id, numbers)
+}
+
+// A stale GET after an accepted write can show all servers as ready but
+// still omit a new member or include a detached one. Wait for the set too.
+func vswitchWaitReady(ctx context.Context, c *client.Client, id int64, want []int64) (apiVSwitch, error) {
 	var v apiVSwitch
 	err := waitFor(ctx, vswitchTimeout, "the vSwitch servers to become ready", func() (bool, error) {
 		var err error
 		if v, err = readVSwitch(ctx, c, id); err != nil {
 			return false, err
 		}
-		for _, s := range v.Server {
+		if v.Cancelled {
+			return false, fmt.Errorf("vSwitch %d is cancelled", id)
+		}
+		ready := len(v.members) == len(want)
+		for _, n := range want {
+			s := v.members[n]
+			if s == nil || s.Status == "in process" {
+				ready = false
+				continue
+			}
 			switch s.Status {
-			case "in process":
-				return false, nil
+			case "ready":
 			case "failed":
-				return false, fmt.Errorf("server %d failed to join vSwitch %d", s.ServerNumber.Value, id)
+				return false, fmt.Errorf("server %d failed to join vSwitch %d", n, id)
+			default:
+				return false, fmt.Errorf("unexpected vSwitch membership status %q", s.Status)
 			}
 		}
-		return true, nil
+		return ready, nil
 	})
 	return v, err
 }
@@ -261,12 +331,17 @@ func (r *vswitchResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			Validators:          []validator.Int64{int64validator.Between(4000, 4091)},
 		},
 		"servers": schema.SetAttribute{
-			MarkdownDescription: "Numbers of the servers attached to the vSwitch. Left out, the attached servers are not managed; " +
-				"`[]` detaches all of them. Joining takes a while — the apply waits until every server is `ready`.",
-			Optional:      true,
-			Computed:      true,
-			ElementType:   types.Int64Type,
-			PlanModifiers: []planmodifier.Set{setplanmodifier.UseStateForUnknown()},
+			MarkdownDescription: "Server numbers to attach to the vSwitch. Omit `servers` to leave memberships unmanaged " +
+				"or to manage them with `hetznerrobot_vswitch_server`. An empty set (`[]`) detaches every server. " +
+				"To switch back, first forget individual bindings without destroying them in a separate apply. " +
+				"During a direct apply or when applying a saved plan, conflicting membership changes stop " +
+				"the vSwitch update before it writes to Robot. " +
+				"Review a new plan before retrying. The provider waits for the full set to be `ready`.",
+			Optional:    true,
+			Computed:    true,
+			ElementType: types.Int64Type,
+			// Leave an omitted set unknown on update. Independently managed
+			// memberships can change between planning and this read-back.
 		},
 		"cancellation_date": schema.StringAttribute{
 			MarkdownDescription: "Used on destroy only: the date (`yyyy-MM-dd`) the vSwitch is cancelled to, or `now` (the default).",
@@ -282,7 +357,7 @@ func (r *vswitchResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 	}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A vSwitch — a layer-2 network between dedicated servers (and optionally Hetzner Cloud networks). " +
-			"Destroying it cancels the vSwitch, by default immediately; a cancelled vSwitch disappears from state.",
+			"Destroying it cancels the vSwitch, by default immediately. A cancelled vSwitch disappears from state." + vswitchMembershipNote,
 		Attributes: attrs,
 	}
 }
@@ -293,6 +368,10 @@ func (r *vswitchResource) Create(ctx context.Context, req resource.CreateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	numbers := vswitchSetNumbers(ctx, plan.Servers, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	form := url.Values{"name": {plan.Name.ValueString()}, "vlan": {strconv.FormatInt(plan.VLAN.ValueInt64(), 10)}}
 	created, err := client.SendObject[apiVSwitch](ctx, r.client, http.MethodPost, "/vswitch", "vswitch", form)
 	if err != nil {
@@ -300,18 +379,22 @@ func (r *vswitchResource) Create(ctx context.Context, req resource.CreateRequest
 		return
 	}
 	id := created.ID
+	if id < 1 {
+		resp.Diagnostics.AddError("Missing vSwitch ID", "Robot accepted creation but did not return a valid ID. Check the vSwitch in Robot before retrying.")
+		return
+	}
 	// Saved before the servers join, so a failure there leaves a tainted
 	// vSwitch in state instead of an orphan.
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("cancellation_date"), plan.CancellationDate)...)
 
-	if numbers := vswitchSetNumbers(ctx, plan.Servers, &resp.Diagnostics); len(numbers) > 0 {
+	if len(numbers) > 0 {
 		if err := vswitchSend(ctx, r.client, http.MethodPost, vswitchPath(id)+"/server", vswitchServerForm(numbers)); err != nil {
 			resp.Diagnostics.AddError("Error attaching servers to vSwitch", err.Error())
 			return
 		}
 	}
-	got, err := vswitchWaitReady(ctx, r.client, id)
+	got, err := plan.readAfterWrite(ctx, r.client, id, numbers)
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading created vSwitch", err.Error())
 		return
@@ -326,8 +409,9 @@ func (r *vswitchResource) Read(ctx context.Context, req resource.ReadRequest, re
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	got, err := readVSwitch(ctx, r.client, state.ID.ValueInt64())
-	if client.NotFound(err) {
+	r.client.TakeVSwitchDetaches(state.ID.ValueInt64())
+	got, err := readVSwitchDetail(ctx, r.client, state.ID.ValueInt64(), true)
+	if client.NotFound(err, "NOT_FOUND") {
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -354,6 +438,66 @@ func (r *vswitchResource) Update(ctx context.Context, req resource.UpdateRequest
 		return
 	}
 	id := state.ID.ValueInt64()
+	unlock, err := r.client.LockVSwitch(ctx, id)
+	if err != nil {
+		resp.Diagnostics.AddError("Error waiting to update vSwitch", err.Error())
+		return
+	}
+	defer unlock()
+	// A membership resource can detach its server earlier in this apply.
+	// Only that confirmed removal can justify restoring an unchanged member.
+	detached := r.client.TakeVSwitchDetaches(id)
+	var numbers, keep, add, remove []int64
+	if plan.managesServers() {
+		// A separate membership can have been detached since refresh. Read
+		// the complete set under the same lock as the writes, before renaming.
+		current, err := readVSwitch(ctx, r.client, id)
+		if err != nil {
+			resp.Diagnostics.AddError("Error reading vSwitch before update", err.Error())
+			return
+		}
+		if current.Cancelled {
+			resp.Diagnostics.AddError("Cannot update cancelled vSwitch", fmt.Sprintf("vSwitch %d is cancelled.", id))
+			return
+		}
+		numbers = vswitchSetNumbers(ctx, plan.Servers, &resp.Diagnostics)
+		prior := vswitchSetNumbers(ctx, state.Servers, &resp.Diagnostics)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		// Only finish changes from the prior set to the planned set. A fresh
+		// read may show some of those changes already completed.
+		conflict := func(number int64, action string) {
+			resp.Diagnostics.AddError("vSwitch membership changed since planning", fmt.Sprintf(
+				"The plan did not include %s server %d on vSwitch %d. Review the current membership and create a new plan.", action, number, id))
+		}
+		want := make(map[int64]bool, len(numbers))
+		for _, n := range numbers {
+			want[n] = true
+			if current.members[n] == nil {
+				if _, attached := slices.BinarySearch(prior, n); attached && !detached[n] {
+					conflict(n, "reattaching")
+					return
+				}
+				add = append(add, n)
+			} else {
+				keep = append(keep, n)
+			}
+		}
+		for n := range current.members {
+			if !want[n] {
+				remove = append(remove, n)
+			}
+		}
+		slices.Sort(remove)
+		for _, n := range remove {
+			if _, attached := slices.BinarySearch(prior, n); !attached {
+				conflict(n, "detaching")
+				return
+			}
+		}
+	}
+
 	if !plan.Name.Equal(state.Name) || !plan.VLAN.Equal(state.VLAN) {
 		form := url.Values{"name": {plan.Name.ValueString()}, "vlan": {strconv.FormatInt(plan.VLAN.ValueInt64(), 10)}}
 		if err := vswitchSend(ctx, r.client, http.MethodPost, vswitchPath(id), form); err != nil {
@@ -362,47 +506,26 @@ func (r *vswitchResource) Update(ctx context.Context, req resource.UpdateRequest
 		}
 	}
 
-	if !plan.Servers.IsUnknown() && !plan.Servers.IsNull() {
-		want := map[int64]bool{}
-		for _, n := range vswitchSetNumbers(ctx, plan.Servers, &resp.Diagnostics) {
-			want[n] = true
+	if len(remove) > 0 {
+		if err := vswitchSend(ctx, r.client, http.MethodDelete, vswitchPath(id)+"/server", vswitchServerForm(remove)); err != nil {
+			resp.Diagnostics.AddError("Error detaching servers from vSwitch", err.Error())
+			return
 		}
-		have := map[int64]bool{}
-		for _, n := range vswitchSetNumbers(ctx, state.Servers, &resp.Diagnostics) {
-			have[n] = true
-		}
-		var add, remove []int64
-		for n := range want {
-			if !have[n] {
-				add = append(add, n)
-			}
-		}
-		for n := range have {
-			if !want[n] {
-				remove = append(remove, n)
-			}
-		}
-		sort.Slice(add, func(i, j int) bool { return add[i] < add[j] })
-		sort.Slice(remove, func(i, j int) bool { return remove[i] < remove[j] })
-		if len(remove) > 0 {
-			if err := vswitchSend(ctx, r.client, http.MethodDelete, vswitchPath(id)+"/server", vswitchServerForm(remove)); err != nil {
-				resp.Diagnostics.AddError("Error detaching servers from vSwitch", err.Error())
-				return
-			}
-			if _, err := vswitchWaitReady(ctx, r.client, id); err != nil {
-				resp.Diagnostics.AddError("Error detaching servers from vSwitch", err.Error())
-				return
-			}
-		}
+		// If there is no second write, the final read below confirms removal.
 		if len(add) > 0 {
-			if err := vswitchSend(ctx, r.client, http.MethodPost, vswitchPath(id)+"/server", vswitchServerForm(add)); err != nil {
-				resp.Diagnostics.AddError("Error attaching servers to vSwitch", err.Error())
+			if _, err := vswitchWaitReady(ctx, r.client, id, keep); err != nil {
+				resp.Diagnostics.AddError("Error detaching servers from vSwitch", err.Error())
 				return
 			}
 		}
 	}
-
-	got, err := vswitchWaitReady(ctx, r.client, id)
+	if len(add) > 0 {
+		if err := vswitchSend(ctx, r.client, http.MethodPost, vswitchPath(id)+"/server", vswitchServerForm(add)); err != nil {
+			resp.Diagnostics.AddError("Error attaching servers to vSwitch", err.Error())
+			return
+		}
+	}
+	got, err := plan.readAfterWrite(ctx, r.client, id, numbers)
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading updated vSwitch", err.Error())
 		return
@@ -417,13 +540,19 @@ func (r *vswitchResource) Delete(ctx context.Context, req resource.DeleteRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	unlock, err := r.client.LockVSwitch(ctx, state.ID.ValueInt64())
+	if err != nil {
+		resp.Diagnostics.AddError("Error waiting to update vSwitch", err.Error())
+		return
+	}
+	defer unlock()
 	date := "now"
 	if !state.CancellationDate.IsNull() && !state.CancellationDate.IsUnknown() {
 		date = state.CancellationDate.ValueString()
 	}
-	err := vswitchSend(ctx, r.client, http.MethodDelete, vswitchPath(state.ID.ValueInt64()), url.Values{"cancellation_date": {date}})
+	err = vswitchSend(ctx, r.client, http.MethodDelete, vswitchPath(state.ID.ValueInt64()), url.Values{"cancellation_date": {date}})
 	// 409 CONFLICT: already cancelled — gone either way.
-	if err != nil && !client.NotFound(err) && !client.HasCode(err, "CONFLICT") {
+	if err != nil && !client.NotFound(err, "NOT_FOUND") && !client.Conflict(err, "CONFLICT") {
 		resp.Diagnostics.AddError("Error cancelling vSwitch", err.Error())
 	}
 }
@@ -542,7 +671,7 @@ func (d *vswitchesDataSource) Schema(_ context.Context, _ datasource.SchemaReque
 func (d *vswitchesDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
 	var list []apiVSwitch
 	err := d.client.Get(ctx, "/vswitch", nil, &list)
-	if err != nil && !client.NotFound(err) {
+	if err != nil && !client.NotFound(err, "NOT_FOUND") {
 		resp.Diagnostics.AddError("Error listing vSwitches", err.Error())
 		return
 	}

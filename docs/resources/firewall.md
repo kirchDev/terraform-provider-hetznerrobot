@@ -45,8 +45,8 @@ resource "hetznerrobot_firewall" "db" {
 ### Optional
 
 - `filter_ipv6` (Boolean) Whether IPv6 traffic is filtered too.
-- `input_rules` (Attributes List) Rules for incoming packets, matched in order. (see [below for nested schema](#nestedatt--input_rules))
-- `output_rules` (Attributes List) Rules for outgoing packets, matched in order. (see [below for nested schema](#nestedatt--output_rules))
+- `input_rules` (Attributes List) Rules for incoming packets, matched in order. Robot accepts at most ten rules per direction. (see [below for nested schema](#nestedatt--input_rules))
+- `output_rules` (Attributes List) Rules for outgoing packets, matched in order. Robot accepts at most ten rules per direction. (see [below for nested schema](#nestedatt--output_rules))
 - `status` (String) `active` or `disabled`. Left out, it becomes `active` when rules or a template are configured and keeps the live status otherwise.
 - `template_id` (Number) Firewall template to apply. It is applied when it is set or changed — later edits of the template do not reach this server until the template is applied again. Conflicts with the rules and `whitelist_hos`.
 - `whitelist_hos` (Boolean) Whether Hetzner services (rescue, DHCP, …) are always let through. Left out, it keeps the live value.

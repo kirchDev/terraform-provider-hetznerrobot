@@ -79,6 +79,21 @@ func TestStorageBoxDeprecation(t *testing.T) {
 	}
 }
 
+func TestFirewallRuleEnvelopes(t *testing.T) {
+	for _, raw := range []string{"[]", "[ ]", "{}", "{  }", `{"input":[],"output":[]}`, `{"input":[{"action":"accept"}]}`} {
+		var rules apiFirewallRules
+		if err := json.Unmarshal([]byte(raw), &rules); err != nil {
+			t.Errorf("valid rules %s: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"null", "false", `"oops"`, `[{"action":"accept"}]`, `{"unknown":[]}`, `{"input":[{}]}`} {
+		var rules apiFirewallRules
+		if err := json.Unmarshal([]byte(raw), &rules); err == nil {
+			t.Errorf("accepted malformed rules %s", raw)
+		}
+	}
+}
+
 func TestStorageBoxLinkedServerResponses(t *testing.T) {
 	const one = `{"storagebox":{"id":123456,"linked_server":321}}`
 	for _, tc := range []struct {

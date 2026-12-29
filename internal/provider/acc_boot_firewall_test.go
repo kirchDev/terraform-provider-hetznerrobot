@@ -439,3 +439,46 @@ resource "hetznerrobot_firewall" "f" {
 		}},
 	})
 }
+
+func TestAccMockFirewallRuleCounts(t *testing.T) {
+	m := newMockRobot(t)
+	const config = `
+resource "hetznerrobot_firewall" "server" {
+  server_number = 321
+  input_rules = [for i in range(%d) : { name = tostring(i), action = "accept" }]
+}
+resource "hetznerrobot_firewall_template" "template" {
+  name = "ten"
+  output_rules = [for i in range(%d) : { name = tostring(i), action = "accept" }]
+}`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{Config: fmt.Sprintf(config, 11, 10), ExpectError: regexp.MustCompile("at most 10|maximum of 10")},
+			{Config: fmt.Sprintf(config, 10, 11), ExpectError: regexp.MustCompile("at most 10|maximum of 10")},
+			{Config: fmt.Sprintf(config, 10, 10), Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("hetznerrobot_firewall.server", "input_rules.#", "10"),
+				resource.TestCheckResourceAttr("hetznerrobot_firewall_template.template", "output_rules.#", "10"),
+			)},
+		},
+	})
+	if writes := m.count("POST /firewall"); writes != 2 {
+		t.Errorf("expected 2 valid writes, got %d", writes)
+	}
+}
+
+func TestAccMockFirewallBareAdoption(t *testing.T) {
+	m := newMockRobot(t)
+	fw, _ := m.get("firewall", fxServer1)
+	fw["filter_ipv6"] = true
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{{
+			Config: `resource "hetznerrobot_firewall" "server" { server_number = 321 }`,
+			Check:  resource.TestCheckResourceAttr("hetznerrobot_firewall.server", "filter_ipv6", "true"),
+		}},
+	})
+	if writes := m.count("POST /firewall"); writes != 0 {
+		t.Errorf("adopting an unchanged firewall sent %d writes", writes)
+	}
+}

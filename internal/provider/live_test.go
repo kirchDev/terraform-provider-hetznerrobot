@@ -526,7 +526,7 @@ func liveDisrupt(t *testing.T) (string, int64, *client.Client) {
 func TestLiveFirewall(t *testing.T) {
 	server, n, c := liveDisrupt(t)
 	ctx := context.Background()
-	orig, err := client.GetObject[apiFirewall](ctx, c, firewallPath(n), "firewall", nil)
+	orig, err := readFirewall(ctx, c, n)
 	if err != nil {
 		t.Fatalf("reading firewall: %v", err)
 	}

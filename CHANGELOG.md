@@ -1,5 +1,11 @@
 # Changelog
 
+# 0.3.1 (2026-12-30)
+
+## Bug Fixes
+
+- **firewall:** respect ownership of outbound mail rules (#39, [5c06060](https://github.com/kirchdev/terraform-provider-hetznerrobot/commit/5c060603e62fd631297069a33d70debb4380884b))
+
 # 0.3.0 (2026-12-29)
 
 ## Features

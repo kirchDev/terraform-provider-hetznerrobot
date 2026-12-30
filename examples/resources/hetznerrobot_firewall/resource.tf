@@ -1,3 +1,5 @@
+# For locked mail rules, set mail_rule_owner = "hetzner" and omit the locked pair.
+# For an identical pair you manage, set mail_rule_owner = "user" and keep it.
 resource "hetznerrobot_firewall" "web" {
   server_number = 321
   filter_ipv6   = true

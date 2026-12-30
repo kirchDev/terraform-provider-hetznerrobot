@@ -530,6 +530,9 @@ func TestLiveFirewall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading firewall: %v", err)
 	}
+	if hasMailPair(firewallRulesList(orig.Rules.Output)) {
+		t.Skip("cannot safely restore mail rules without knowing their owner")
+	}
 	t.Cleanup(func() {
 		f := url.Values{
 			"status":        {orig.Status},

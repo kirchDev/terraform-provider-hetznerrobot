@@ -127,3 +127,38 @@ func TestStorageBoxLinkedServerResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestFirewallMailRuleOwnership(t *testing.T) {
+	const v4 = `{"name":"Block mail ports","ip_version":"ipv4","protocol":"tcp","dst_port":"25,465","action":"discard"}`
+	v6 := strings.Replace(v4, "ipv4", "ipv6", 1)
+	pair := v4 + "," + v6
+	const allow = `{"action":"accept"}`
+	for _, tc := range []struct {
+		name, output string
+		drop         int
+	}{
+		{"locked", pair, 2},
+		{"reverse order", v6 + "," + v4, 2},
+		{"single", v4, 0},
+		{"same family", v4 + "," + v4, 0},
+		{"different name", strings.Replace(pair, "Block", "Other", 1), 0},
+		{"different action", strings.Replace(pair, "discard", "accept", 1), 0},
+		{"different protocol", strings.Replace(pair, "tcp", "udp", 1), 0},
+		{"other ports", strings.Replace(pair, "25,465", "25", 1), 0},
+		{"restricted", strings.Replace(pair, "{", `{"src_port":"80",`, 1), 0},
+		{"not leading", allow + "," + pair, 0},
+		{"later copies", pair + "," + pair + "," + allow, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var rules apiFirewallRules
+			if err := json.Unmarshal([]byte(`{"output":[`+tc.output+`]}`), &rules); err != nil {
+				t.Fatal(err)
+			}
+			model := firewallModel{MailRuleOwner: types.StringValue("hetzner")}
+			model.fill(apiFirewall{Rules: &rules})
+			if !model.OutputRules.Equal(firewallRulesList(rules.Output[tc.drop:])) {
+				t.Errorf("unexpected managed rules: %s", model.OutputRules)
+			}
+		})
+	}
+}

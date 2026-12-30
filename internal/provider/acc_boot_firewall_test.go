@@ -482,3 +482,100 @@ func TestAccMockFirewallBareAdoption(t *testing.T) {
 		t.Errorf("adopting an unchanged firewall sent %d writes", writes)
 	}
 }
+
+func TestAccMockFirewallMailRules(t *testing.T) {
+	m := newMockRobot(t)
+	f, _ := m.get("firewall", fxServer1)
+	f["locked"] = []map[string]any{
+		{"name": "Block mail ports", "ip_version": "ipv4", "protocol": "tcp", "dst_port": "25,465", "action": "discard"},
+		{"name": "Block mail ports", "ip_version": "ipv6", "protocol": "tcp", "dst_port": "25,465", "action": "discard"},
+	}
+	f["output"] = []map[string]any{{"name": "all", "action": "accept"}}
+	config := func(extra string) string {
+		return fmt.Sprintf(`
+resource "hetznerrobot_firewall" "f" {
+ server_number = 321
+ %s
+}
+data "hetznerrobot_firewall" "current" {
+ server_number = 321
+ depends_on = [hetznerrobot_firewall.f]
+}`, extra)
+	}
+	const addr = "hetznerrobot_firewall.f"
+	const change = `input_rules = [{name="ssh",dst_port="22",action="accept"}]`
+	const owner = `mail_rule_owner = "hetzner"
+`
+	const pair = `output_rules = [
+ {name="Block mail ports",ip_version="ipv4",protocol="tcp",dst_port="25,465",action="discard"},
+ {name="Block mail ports",ip_version="ipv6",protocol="tcp",dst_port="25,465",action="discard"},
+ ]`
+	check := resource.ComposeAggregateTestCheckFunc(
+		resource.TestCheckResourceAttr(addr, "output_rules.#", "1"),
+		resource.TestCheckResourceAttr(addr, "output_rules.0.name", "all"),
+		resource.TestCheckResourceAttr("data.hetznerrobot_firewall.current", "output_rules.#", "3"),
+	)
+	resource.Test(t, resource.TestCase{ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(), Steps: []resource.TestStep{
+		{Config: config(""), Check: resource.TestCheckResourceAttr(addr, "output_rules.#", "3")},
+		{ResourceName: addr, ImportState: true, ImportStateId: "321", ImportStateVerify: true, ImportStateVerifyIdentifierAttribute: "server_number"},
+		{Config: config(change), ExpectError: regexp.MustCompile("mail_rule_owner")},
+		{Config: config(owner + pair), ExpectError: regexp.MustCompile("Remove the locked")},
+		{Config: config(owner+"template_id = hetznerrobot_firewall_template.mail.id") + `
+resource "hetznerrobot_firewall_template" "mail" {
+ name = "mail"
+ ` + pair + `
+}`, ExpectError: regexp.MustCompile("Remove the locked")},
+		{Config: config(owner + change), PreConfig: func() {
+			if n := m.count("POST /firewall/321"); n != 0 {
+				t.Fatalf("rejected configurations sent %d writes", n)
+			}
+		}, Check: check},
+		{Config: config(owner + `input_rules = []`), Check: check},
+		{Config: config(owner + `input_rules = []`), PlanOnly: true},
+	}})
+}
+
+func TestAccMockFirewallEditableMailRules(t *testing.T) {
+	m := newMockRobot(t)
+	const rules = `output_rules = [
+    {name="Block mail ports",ip_version="ipv6",protocol="tcp",dst_port="25,465",action="discard"},
+    {name="Block mail ports",ip_version="ipv4",protocol="tcp",dst_port="25,465",action="discard"},
+  ]`
+	const template = `
+resource "hetznerrobot_firewall_template" "t" {
+  name = "mail"
+  ` + rules + `
+}`
+	const cfg = template + `
+resource "hetznerrobot_firewall" "f" {
+  server_number = 321
+  mail_rule_owner = "user"
+  ` + rules + `
+}`
+	const fromTemplate = template + `
+resource "hetznerrobot_firewall" "f" {
+  server_number = 321
+  template_id = hetznerrobot_firewall_template.t.id
+  %s
+}`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{Config: fmt.Sprintf(fromTemplate, ""), ExpectError: regexp.MustCompile("mail_rule_owner")},
+			{Config: fmt.Sprintf(fromTemplate, `mail_rule_owner = "user"`), PreConfig: func() {
+				if n := m.count("POST /firewall/321"); n != 0 {
+					t.Fatalf("ambiguous template sent %d writes", n)
+				}
+			}, Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("hetznerrobot_firewall.f", "output_rules.0.ip_version", "ipv6"),
+				resource.TestCheckResourceAttr("hetznerrobot_firewall.f", "output_rules.1.ip_version", "ipv4"),
+			)},
+			{Config: cfg, Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("hetznerrobot_firewall.f", "output_rules.0.ip_version", "ipv6"),
+				resource.TestCheckResourceAttr("hetznerrobot_firewall.f", "output_rules.1.ip_version", "ipv4"),
+				resource.TestCheckResourceAttr("hetznerrobot_firewall_template.t", "output_rules.#", "2"),
+			)},
+			{Config: cfg, PlanOnly: true},
+		},
+	})
+}

@@ -3,12 +3,12 @@
 page_title: "hetznerrobot_firewall Data Source - hetznerrobot"
 subcategory: ""
 description: |-
-  Reads the Robot firewall configuration of one dedicated server.
+  Reads all effective firewall rules, including locked mail rules. Omit the locked pair when copying outgoing rules to a firewall resource with mail_rule_owner = "hetzner".
 ---
 
 # hetznerrobot_firewall (Data Source)
 
-Reads the Robot firewall configuration of one dedicated server.
+Reads all effective firewall rules, including locked mail rules. Omit the locked pair when copying outgoing rules to a firewall resource with `mail_rule_owner = "hetzner"`.
 
 ## Example Usage
 

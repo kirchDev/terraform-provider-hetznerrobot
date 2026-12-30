@@ -4,15 +4,20 @@ page_title: "hetznerrobot_firewall Resource - hetznerrobot"
 subcategory: ""
 description: |-
   The complete Robot firewall of one dedicated server — status, flags and every input and output rule. Each apply sends the whole configuration and waits until Robot has applied it. Either configure the rules here or apply a template_id; whatever is left out keeps the value Robot holds — adopting a firewall without listing its rules keeps them. Destroying the resource clears the firewall configuration.
+  After import, check whether Robot locks the outgoing mail rules. For locked rules set mail_rule_owner = "hetzner", remove the leading pair from output_rules and refresh before applying. For an identical pair you control, set mail_rule_owner = "user" and keep the rules. Only the leading pair is excluded in Hetzner mode. Later rules retain their order.
 ---
 
 # hetznerrobot_firewall (Resource)
 
 The complete Robot firewall of one dedicated server — status, flags and every input and output rule. Each apply sends the whole configuration and waits until Robot has applied it. Either configure the rules here or apply a `template_id`; whatever is left out keeps the value Robot holds — adopting a firewall without listing its rules keeps them. Destroying the resource clears the firewall configuration.
 
+After import, check whether Robot locks the outgoing mail rules. For locked rules set `mail_rule_owner = "hetzner"`, remove the leading pair from `output_rules` and refresh before applying. For an identical pair you control, set `mail_rule_owner = "user"` and keep the rules. Only the leading pair is excluded in Hetzner mode. Later rules retain their order.
+
 ## Example Usage
 
 ```terraform
+# For locked mail rules, set mail_rule_owner = "hetzner" and omit the locked pair.
+# For an identical pair you manage, set mail_rule_owner = "user" and keep it.
 resource "hetznerrobot_firewall" "web" {
   server_number = 321
   filter_ipv6   = true
@@ -46,6 +51,7 @@ resource "hetznerrobot_firewall" "db" {
 
 - `filter_ipv6` (Boolean) Whether IPv6 traffic is filtered too.
 - `input_rules` (Attributes List) Rules for incoming packets, matched in order. Robot accepts at most ten rules per direction. (see [below for nested schema](#nestedatt--input_rules))
+- `mail_rule_owner` (String) When the first two outgoing rules are the IPv4 and IPv6 TCP discard rules named `Block mail ports` for `25,465` without other filters, choose `hetzner` for locked rules or `user` for editable rules before writing. Import and reads need no choice.
 - `output_rules` (Attributes List) Rules for outgoing packets, matched in order. Robot accepts at most ten rules per direction. (see [below for nested schema](#nestedatt--output_rules))
 - `status` (String) `active` or `disabled`. Left out, it becomes `active` when rules or a template are configured and keeps the live status otherwise.
 - `template_id` (Number) Firewall template to apply. It is applied when it is set or changed — later edits of the template do not reach this server until the template is applied again. Conflicts with the rules and `whitelist_hos`.

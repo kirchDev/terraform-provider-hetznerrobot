@@ -166,7 +166,7 @@ Every resource and data source runs through acceptance tests against an in-memor
 | :-- | :-: | :-- |
 | `hetznerrobot_server`, `hetznerrobot_ip`, `hetznerrobot_subnet` | ✅ | adopt, rename / change traffic warnings, restore, import |
 | `hetznerrobot_rdns`, `hetznerrobot_ssh_key`, `hetznerrobot_firewall_template`, `hetznerrobot_vswitch` | ✅ | create → update → import → destroy |
-| `hetznerrobot_firewall` | ✅ | adopt without losing rules, replace rules, import; original configuration restored |
+| `hetznerrobot_firewall` | ✅ | adopt without losing rules, replace rules, import; original configuration restored. Mail rule ownership is mock-tested only |
 | `hetznerrobot_boot_rescue` + `hetznerrobot_server_reset` | ✅ | activate → hardware reset into the Rescue System → no re-activation planned once Robot clears it → reset back |
 | `hetznerrobot_wake_on_lan` | ✅ | WoL packet |
 | Data sources: servers, IPs, subnets, rDNS, SSH keys, resets, boot, firewall, firewall templates, vSwitches, failovers, Storage Boxes, traffic, server / IP cancellation info | ✅ | read, including Robot's empty-collection answers |

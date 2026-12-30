@@ -234,15 +234,41 @@ type apiFirewall struct {
 }
 
 type firewallModel struct {
-	ServerNumber types.Int64  `tfsdk:"server_number"`
-	ServerIP     types.String `tfsdk:"server_ip"`
-	Port         types.String `tfsdk:"port"`
-	Status       types.String `tfsdk:"status"`
-	FilterIPv6   types.Bool   `tfsdk:"filter_ipv6"`
-	WhitelistHOS types.Bool   `tfsdk:"whitelist_hos"`
-	TemplateID   types.Int64  `tfsdk:"template_id"`
-	InputRules   types.List   `tfsdk:"input_rules"`
-	OutputRules  types.List   `tfsdk:"output_rules"`
+	MailRuleOwner types.String `tfsdk:"mail_rule_owner"`
+	ServerNumber  types.Int64  `tfsdk:"server_number"`
+	ServerIP      types.String `tfsdk:"server_ip"`
+	Port          types.String `tfsdk:"port"`
+	Status        types.String `tfsdk:"status"`
+	FilterIPv6    types.Bool   `tfsdk:"filter_ipv6"`
+	WhitelistHOS  types.Bool   `tfsdk:"whitelist_hos"`
+	TemplateID    types.Int64  `tfsdk:"template_id"`
+	InputRules    types.List   `tfsdk:"input_rules"`
+	OutputRules   types.List   `tfsdk:"output_rules"`
+}
+
+// Robot exposes no ownership flag. Only the exact leading pair is ambiguous.
+func hasMailPair(rules types.List) bool {
+	elems := rules.Elements()
+	if len(elems) < 2 {
+		return false
+	}
+	versions := map[string]bool{"ipv4": true, "ipv6": true}
+	for _, elem := range elems[:2] {
+		rule, ok := elem.(types.Object)
+		if !ok || rule.IsUnknown() || rule.IsNull() {
+			return false
+		}
+		a := rule.Attributes()
+		version := a["ip_version"].(types.String).ValueString()
+		if !versions[version] || !a["name"].Equal(types.StringValue("Block mail ports")) ||
+			!a["protocol"].Equal(types.StringValue("tcp")) || !a["dst_port"].Equal(types.StringValue("25,465")) ||
+			!a["action"].Equal(types.StringValue("discard")) ||
+			!a["src_ip"].IsNull() || !a["dst_ip"].IsNull() || !a["src_port"].IsNull() || !a["tcp_flags"].IsNull() {
+			return false
+		}
+		delete(versions, version)
+	}
+	return true
 }
 
 func (m *firewallModel) fill(f apiFirewall) {
@@ -257,6 +283,9 @@ func (m *firewallModel) fill(f apiFirewall) {
 	m.WhitelistHOS = types.BoolValue(f.WhitelistHOS)
 	m.InputRules = firewallRulesList(f.Rules.Input)
 	m.OutputRules = firewallRulesList(f.Rules.Output)
+	if m.MailRuleOwner.ValueString() == "hetzner" && hasMailPair(m.OutputRules) {
+		m.OutputRules = types.ListValueMust(firewallRuleType, m.OutputRules.Elements()[2:])
+	}
 }
 
 func firewallPath(serverNumber int64) string {
@@ -283,11 +312,17 @@ func (r *firewallResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"Each apply sends the whole configuration and waits until Robot has applied it. " +
 			"Either configure the rules here or apply a `template_id`; whatever is left out keeps the value Robot holds — " +
 			"adopting a firewall without listing its rules keeps them. " +
-			"Destroying the resource clears the firewall configuration.",
+			"Destroying the resource clears the firewall configuration.\n\n" +
+			"After import, check whether Robot locks the outgoing mail rules. For locked rules set `mail_rule_owner = \"hetzner\"`, remove the leading pair from `output_rules` and refresh before applying. " +
+			"For an identical pair you control, set `mail_rule_owner = \"user\"` and keep the rules. Only the leading pair is excluded in Hetzner mode. Later rules retain their order.",
 		Attributes: map[string]schema.Attribute{
 			"server_number": reqIntNew("Server the firewall belongs to."),
-			"server_ip":     stableStr("Main IP address of the server."),
-			"port":          stableStr("Switch port the firewall sits on (`main` or `kvm`)."),
+			"mail_rule_owner": schema.StringAttribute{
+				Optional: true, Validators: []validator.String{stringvalidator.OneOf("hetzner", "user")},
+				MarkdownDescription: "When the first two outgoing rules are the IPv4 and IPv6 TCP discard rules named `Block mail ports` for `25,465` without other filters, choose `hetzner` for locked rules or `user` for editable rules before writing. Import and reads need no choice.",
+			},
+			"server_ip": stableStr("Main IP address of the server."),
+			"port":      stableStr("Switch port the firewall sits on (`main` or `kvm`)."),
 			"status": func() schema.StringAttribute {
 				a := optStr("`active` or `disabled`. Left out, it becomes `active` when rules or a template are configured and keeps the live status otherwise.")
 				a.Validators = []validator.String{stringvalidator.OneOf("active", "disabled")}
@@ -327,7 +362,15 @@ func (r *firewallResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 	var plan, cfg firewallModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
-	if resp.Diagnostics.HasError() || plan.TemplateID.IsNull() {
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// An ownership change can change the visible prefix. Never copy an omitted
+	// output list from older state into a full replacement.
+	if cfg.OutputRules.IsNull() && !req.Plan.Raw.Equal(req.State.Raw) {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("output_rules"), types.ListUnknown(firewallRuleType))...)
+	}
+	if plan.TemplateID.IsNull() {
 		return
 	}
 	prior := types.Int64Null()
@@ -345,9 +388,6 @@ func (r *firewallResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 	}
 	if cfg.InputRules.IsNull() {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("input_rules"), types.ListUnknown(firewallRuleType))...)
-	}
-	if cfg.OutputRules.IsNull() {
-		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("output_rules"), types.ListUnknown(firewallRuleType))...)
 	}
 }
 
@@ -384,6 +424,14 @@ func configuresRules(plan *firewallModel) bool {
 // not know (left out of the configuration while something else changed) come
 // from prior, so a status change never drops the rules.
 func (r *firewallResource) write(ctx context.Context, plan, prior *firewallModel, diags *diag.Diagnostics) {
+	if plan.MailRuleOwner.ValueString() == "hetzner" && hasMailPair(plan.OutputRules) {
+		diags.AddAttributeError(path.Root("output_rules"), "Locked mail rules in configuration", "Remove the locked mail rule pair from output_rules and refresh state before applying.")
+		return
+	}
+	if plan.MailRuleOwner.IsNull() && (hasMailPair(prior.OutputRules) || hasMailPair(plan.OutputRules)) {
+		diags.AddError("Choose who manages the mail rules", `Set mail_rule_owner to "hetzner" for locked rules or "user" for editable rules before changing this firewall.`)
+		return
+	}
 	form := url.Values{}
 	status := "active"
 	switch {
@@ -454,7 +502,7 @@ func (r *firewallResource) Create(ctx context.Context, req resource.CreateReques
 		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 		return
 	}
-	var prior firewallModel
+	prior := firewallModel{MailRuleOwner: plan.MailRuleOwner}
 	prior.fill(current)
 	prior.TemplateID = types.Int64Null()
 	r.write(ctx, &plan, &prior, &resp.Diagnostics)
@@ -490,6 +538,13 @@ func (r *firewallResource) Update(ctx context.Context, req resource.UpdateReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	current, err := readFirewall(ctx, r.client, plan.ServerNumber.ValueInt64())
+	if err != nil {
+		resp.Diagnostics.AddError("Error reading firewall", err.Error())
+		return
+	}
+	state.MailRuleOwner = plan.MailRuleOwner
+	state.fill(current)
 	r.write(ctx, &plan, &state, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
@@ -542,7 +597,7 @@ func (d *firewallDataSource) Metadata(_ context.Context, req datasource.Metadata
 
 func (d *firewallDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = dschema.Schema{
-		MarkdownDescription: "Reads the Robot firewall configuration of one dedicated server.",
+		MarkdownDescription: "Reads all effective firewall rules, including locked mail rules. Omit the locked pair when copying outgoing rules to a firewall resource with `mail_rule_owner = \"hetzner\"`.",
 		Attributes: map[string]dschema.Attribute{
 			"server_number": dsRequiredInt("Server the firewall belongs to."),
 			"server_ip":     dsStr("Main IP address of the server."),

@@ -11,8 +11,8 @@
 //   - Errors are {"error": {"status", "code", "message"}}; INVALID_INPUT adds
 //     "missing" and "invalid", RATE_LIMIT_EXCEEDED (a 403) "max_request" and
 //     "interval".
-//   - A collection without entries is a 404 (NOT_FOUND, "No … found"), not an
-//     empty array — GetList turns that into an empty slice.
+//   - GetList treats 404 NOT_FOUND as an empty list outside /storagebox*.
+//     Storage Box snapshot and sub-account lists require an array even when empty.
 //   - Three failed logins block the calling IP for ten minutes, so a 401 is
 //     never retried.
 package client
@@ -54,8 +54,39 @@ type Client struct {
 	// sbInterval spaces Storage Box writes; tests shrink it.
 	sbInterval time.Duration
 
-	mu          sync.Mutex
-	lastSBWrite time.Time
+	mu              sync.Mutex
+	lastSBWrite     time.Time
+	vswitchLocks    sync.Map // int64 -> chan struct{}, per configured client
+	vswitchDetaches sync.Map // int64 -> map[int64]bool, guarded by LockVSwitch
+}
+
+// LockVSwitch serializes changes to one vSwitch through their asynchronous
+// completion. Concurrent membership resources would otherwise all retry their
+// writes while the first operation is still in progress.
+func (c *Client) LockVSwitch(ctx context.Context, id int64) (func(), error) {
+	v, _ := c.vswitchLocks.LoadOrStore(id, make(chan struct{}, 1))
+	ch := v.(chan struct{})
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// SetVSwitchDetached records whether an individual membership was removed
+// by this client. The caller must hold the vSwitch lock.
+func (c *Client) SetVSwitchDetached(id, server int64, detached bool) {
+	v, _ := c.vswitchDetaches.LoadOrStore(id, map[int64]bool{})
+	v.(map[int64]bool)[server] = detached
+}
+
+// TakeVSwitchDetaches consumes the handover once, on the next parent update.
+// A refresh discards it. Only inspect the returned map under the vSwitch lock.
+func (c *Client) TakeVSwitchDetaches(id int64) map[int64]bool {
+	v, _ := c.vswitchDetaches.LoadAndDelete(id)
+	detached, _ := v.(map[int64]bool)
+	return detached
 }
 
 // New constructs a Client. An empty endpoint falls back to DefaultEndpoint.
@@ -130,19 +161,23 @@ func SendObject[T any](ctx context.Context, c *Client, method, path, key string,
 	return Unwrap[T](raw, key)
 }
 
-// GetList reads a collection wrapped as [{"<key>": {…}}, …]. The API answers an
-// empty collection with a 404, which comes back as an empty slice. A top-level
-// collection (/server, /storagebox) uses its own code for that ("No server
-// found" is SERVER_NOT_FOUND); below an entity only NOT_FOUND means empty —
-// STORAGEBOX_NOT_FOUND on /storagebox/1/snapshot is a missing parent and stays
-// an error.
+// GetList reads a collection wrapped as [{"<key>": {…}}, …]. Outside /storagebox*,
+// a 404 with NOT_FOUND yields an empty list. The /server list also accepts
+// SERVER_NOT_FOUND. On /storagebox, only a 404 with STORAGEBOX_NOT_FOUND yields
+// an empty list. For snapshots and sub-accounts, 200 [] is an empty list.
+// A 404 on either child list is an error and cannot establish a migration.
 func GetList[T any](ctx context.Context, c *Client, path, key string, query url.Values) ([]T, error) {
 	raw, err := c.Do(ctx, http.MethodGet, path, query, nil)
-	if NotFound(err) && (strings.Count(path, "/") == 1 || HasCode(err, "NOT_FOUND")) {
+	if (!strings.HasPrefix(path, "/storagebox") && NotFound(err, "NOT_FOUND")) ||
+		(path == "/server" && NotFound(err, "SERVER_NOT_FOUND")) ||
+		(path == "/storagebox" && NotFound(err, "STORAGEBOX_NOT_FOUND")) {
 		return []T{}, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(path, "/storagebox/") && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, fmt.Errorf("expected a Storage Box %s array, got null", key)
 	}
 	return UnwrapList[T](raw, key)
 }
@@ -221,10 +256,18 @@ func (e *APIError) Error() string {
 	return b.String()
 }
 
-// NotFound reports whether err is a 404 from the API.
-func NotFound(err error) bool {
+// NotFound matches a 404 and, when supplied, one of the expected Robot codes.
+// A routing error or a missing parent must not look like a deleted resource.
+func NotFound(err error, codes ...string) bool {
 	var e *APIError
-	return errors.As(err, &e) && e.StatusCode == http.StatusNotFound
+	return errors.As(err, &e) && e.StatusCode == http.StatusNotFound && (len(codes) == 0 || HasCode(err, codes...))
+}
+
+// Conflict matches only the named 409 responses. Retryable busy states and
+// idempotent deletes must not mask other HTTP errors.
+func Conflict(err error, code string) bool {
+	var e *APIError
+	return errors.As(err, &e) && e.StatusCode == http.StatusConflict && e.Code == code
 }
 
 // HasCode reports whether err is an API error carrying one of codes.

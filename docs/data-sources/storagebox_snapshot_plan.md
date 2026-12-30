@@ -3,12 +3,15 @@
 page_title: "hetznerrobot_storagebox_snapshot_plan Data Source - hetznerrobot"
 subcategory: ""
 description: |-
-  Reads the automatic snapshot plan of a Storage Box. Times are in UTC. Only the inclusive BX10 (100 GB) Storage Box of a dedicated server is still managed through Robot; every other Storage Box moved to the Hetzner Console API https://docs.hetzner.cloud/reference/hetzner#storage-boxes (the hcloud provider). Every Storage Box write is limited to one request per 5 seconds, which the provider waits out.
+  Reads the automatic snapshot plan of a Storage Box. Times are in UTC.
+  ~> Deprecated: Hetzner now limits these Robot endpoints to the inclusive BX10 (100 GB) of a dedicated server. Keep that box in Robot. For standalone boxes, use the Hetzner Console API https://docs.hetzner.cloud/reference/hetzner#storage-boxes or the hcloud provider. See the Storage Box FAQ https://docs.hetzner.com/storage/storage-box/faq/faq/ for the migration. A missing parent or a generic 404 proves neither migration nor deletion of a child. Only migrate a standalone box after confirming it and its managed children in Console. Import supported objects and review the plan before forgetting the Robot bindings without destroying anything. Robot limits writes to one request per five seconds. The provider waits between writes.
 ---
 
 # hetznerrobot_storagebox_snapshot_plan (Data Source)
 
-Reads the automatic snapshot plan of a Storage Box. Times are in UTC. Only the inclusive **BX10 (100 GB)** Storage Box of a dedicated server is still managed through Robot; every other Storage Box moved to the [Hetzner Console API](https://docs.hetzner.cloud/reference/hetzner#storage-boxes) (the `hcloud` provider). Every Storage Box write is limited to one request per 5 seconds, which the provider waits out.
+Reads the automatic snapshot plan of a Storage Box. Times are in UTC.
+
+~> **Deprecated:** Hetzner now limits these Robot endpoints to the **inclusive BX10 (100 GB)** of a dedicated server. Keep that box in Robot. For standalone boxes, use the [Hetzner Console API](https://docs.hetzner.cloud/reference/hetzner#storage-boxes) or the `hcloud` provider. See the [Storage Box FAQ](https://docs.hetzner.com/storage/storage-box/faq/faq/) for the migration. A missing parent or a generic 404 proves neither migration nor deletion of a child. Only migrate a standalone box after confirming it and its managed children in Console. Import supported objects and review the plan before forgetting the Robot bindings without destroying anything. Robot limits writes to one request per five seconds. The provider waits between writes.
 
 ## Example Usage
 

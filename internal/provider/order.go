@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
@@ -52,11 +53,39 @@ type apiOrderKey struct {
 	} `json:"key"`
 }
 
+type apiTransactionHeader struct {
+	ID           string            `json:"id"`
+	Date         client.FlexString `json:"date"`
+	Status       string            `json:"status"`
+	ServerNumber client.FlexInt    `json:"server_number"`
+}
+
+func (h apiTransactionHeader) checkID(id string) error {
+	if id == "" || h.ID != id {
+		return fmt.Errorf("received transaction %q from Robot when requesting %q", h.ID, id)
+	}
+	return nil
+}
+
+// readTransaction guards the association with a paid order on every GET,
+// including the first response used by an import and subsequent polls.
+func readTransaction[T interface{ checkID(string) error }](ctx context.Context, c *client.Client, txPath, id string) (T, error) {
+	var zero T
+	if strings.TrimSpace(id) == "" || id == "." || id == ".." || strings.Contains(id, "/") {
+		return zero, fmt.Errorf("expected a single transaction id, got %q", id)
+	}
+	tx, err := client.GetObject[T](ctx, c, txPath, "transaction", nil)
+	if err != nil {
+		return zero, err
+	}
+	if err := tx.checkID(id); err != nil {
+		return zero, err
+	}
+	return tx, nil
+}
+
 type apiOrderTransaction struct {
-	ID            string            `json:"id"`
-	Date          client.FlexString `json:"date"`
-	Status        string            `json:"status"`
-	ServerNumber  client.FlexInt    `json:"server_number"`
+	apiTransactionHeader
 	ServerIP      client.FlexString `json:"server_ip"`
 	AuthorizedKey []apiOrderKey     `json:"authorized_key"`
 	HostKey       []apiOrderKey     `json:"host_key"`
@@ -206,8 +235,12 @@ func (m *serverOrderModel) putProduct(f url.Values) {
 	formStr(f, "location", m.Location)
 }
 
-func (m *serverOrderModel) importProduct(tx apiOrderTransaction) {
+func (m *serverOrderModel) importProduct(tx apiOrderTransaction) error {
+	if strings.TrimSpace(tx.Product.ID.Value) == "" {
+		return fmt.Errorf("transaction %s is missing the product id", tx.ID)
+	}
 	m.ProductID = types.StringValue(tx.Product.ID.Value)
+	return nil
 }
 
 type serverMarketOrderModel struct {
@@ -221,10 +254,13 @@ func (m *serverMarketOrderModel) putProduct(f url.Values) {
 	f.Set("product_id", strconv.FormatInt(m.ProductID.ValueInt64(), 10))
 }
 
-func (m *serverMarketOrderModel) importProduct(tx apiOrderTransaction) {
-	if n, err := strconv.ParseInt(tx.Product.ID.Value, 10, 64); err == nil {
-		m.ProductID = types.Int64Value(n)
+func (m *serverMarketOrderModel) importProduct(tx apiOrderTransaction) error {
+	n, err := parseInt64(tx.Product.ID.Value, "market product id")
+	if err != nil {
+		return err
 	}
+	m.ProductID = types.Int64Value(n)
+	return nil
 }
 
 // serverOrderModelPtr is what the shared implementation needs from a model.
@@ -232,7 +268,7 @@ type serverOrderModelPtr[M any] interface {
 	*M
 	common() *serverOrderCommon
 	putProduct(url.Values)
-	importProduct(apiOrderTransaction)
+	importProduct(apiOrderTransaction) error
 }
 
 // serverOrderKind names what differs between the standard and the market order.
@@ -330,7 +366,7 @@ func (r *serverOrderResource[M, PM]) ValidateConfig(ctx context.Context, req res
 		return
 	}
 	c := PM(&cfg).common()
-	if c.AuthorizedKeys.IsNull() && c.Password.IsNull() {
+	if !c.AuthorizedKeys.IsUnknown() && len(c.AuthorizedKeys.Elements()) == 0 && !c.Password.IsUnknown() && c.Password.ValueString() == "" {
 		resp.Diagnostics.AddAttributeError(path.Root("authorized_keys"), "Missing root access",
 			"Robot needs either `authorized_keys` or `password` to order a server.")
 	}
@@ -369,7 +405,7 @@ func (r *serverOrderResource[M, PM]) Create(ctx context.Context, req resource.Cr
 		return
 	}
 
-	final, wait := awaitOrder(ctx, r.client, r.transactionPath(tx.ID), timeout)
+	final, wait := awaitOrder(ctx, r.client, r.transactionPath(tx.ID), tx.ID, timeout)
 	if final.ID != "" {
 		c.fillTransaction(final)
 		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
@@ -385,16 +421,13 @@ func (r *serverOrderResource[M, PM]) Read(ctx context.Context, req resource.Read
 	}
 	pm := PM(&state)
 	c := pm.common()
-	tx, err := client.GetObject[apiOrderTransaction](ctx, r.client, r.transactionPath(c.TransactionID.ValueString()), "transaction", nil)
-	if client.NotFound(err) {
+	tx, err := readTransaction[apiOrderTransaction](ctx, r.client, r.transactionPath(c.TransactionID.ValueString()), c.TransactionID.ValueString())
+	if client.NotFound(err, "NOT_FOUND") {
 		return // older than 30 days, or a test order: keep the state as it is
 	}
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading server order", err.Error())
 		return
-	}
-	if c.Date.IsNull() { // import: only what the transaction can tell
-		pm.importProduct(tx)
 	}
 	c.fillTransaction(tx)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
@@ -440,12 +473,28 @@ func (r *serverOrderResource[M, PM]) Delete(ctx context.Context, req resource.De
 // ImportState insists on a readable transaction: a state holding nothing but the
 // id would plan product_id from null to the configured value — a new order.
 func (r *serverOrderResource[M, PM]) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	if _, err := client.GetObject[apiOrderTransaction](ctx, r.client, r.transactionPath(req.ID), "transaction", nil); err != nil {
+	tx, err := readTransaction[apiOrderTransaction](ctx, r.client, r.transactionPath(req.ID), req.ID)
+	if err != nil {
 		resp.Diagnostics.AddError("Cannot import server order",
 			fmt.Sprintf("Transaction %s cannot be read (Robot keeps transactions for 30 days): %v", req.ID, err))
 		return
 	}
+	// The transaction can expire between import and the first refresh. Keep
+	// the product and computed values from this successful read. Loading the
+	// initial state gives optional sets and the timeouts block typed nulls.
 	resource.ImportStatePassthroughID(ctx, path.Root("transaction_id"), req, resp)
+	var state M
+	resp.Diagnostics.Append(resp.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	pm := PM(&state)
+	if err := pm.importProduct(tx); err != nil {
+		resp.Diagnostics.AddError("Cannot import server order", err.Error())
+		return
+	}
+	pm.common().fillTransaction(tx)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
 // orderPollInterval spaces the transaction reads of a waiting order: an order
@@ -456,10 +505,10 @@ func orderPollInterval() time.Duration { return 6 * pollInterval }
 // awaitOrder polls a transaction until it leaves "in process" or timeout
 // passes. It returns the last transaction it read and the reason the wait
 // ended early (nil when the transaction reached an end state).
-func awaitOrder(ctx context.Context, c *client.Client, txPath string, timeout time.Duration) (apiOrderTransaction, error) {
+func awaitOrder(ctx context.Context, c *client.Client, txPath, txID string, timeout time.Duration) (apiOrderTransaction, error) {
 	var last apiOrderTransaction
 	err := waitEvery(ctx, timeout, orderPollInterval(), "the order transaction to become ready", func() (bool, error) {
-		tx, err := client.GetObject[apiOrderTransaction](ctx, c, txPath, "transaction", nil)
+		tx, err := readTransaction[apiOrderTransaction](ctx, c, txPath, txID)
 		if err != nil {
 			return false, err
 		}
@@ -469,9 +518,8 @@ func awaitOrder(ctx context.Context, c *client.Client, txPath string, timeout ti
 	return last, err
 }
 
-// reportOrderWait turns the end of a wait into diagnostics: a cancelled order
-// is an error, a wait that ended early only a warning — the order is placed and
-// must not be placed again.
+// Both cancellation and an interrupted wait produce warnings. The order was
+// placed and must never be repeated just because a wait failed.
 func reportOrderWait(diags *diag.Diagnostics, what, txID, status string, wait error) {
 	switch {
 	case status == orderStatusCancelled:
@@ -495,19 +543,18 @@ func NewServerAddonOrderResource() resource.Resource { return &serverAddonOrderR
 type serverAddonOrderResource struct{ resourceBase }
 
 type apiAddonTransaction struct {
-	ID           string            `json:"id"`
-	Date         client.FlexString `json:"date"`
-	Status       string            `json:"status"`
-	ServerNumber client.FlexInt    `json:"server_number"`
-	Product      struct {
+	apiTransactionHeader
+	Product struct {
 		ID   string            `json:"id"`
 		Name client.FlexString `json:"name"`
 		Type client.FlexString `json:"type"`
 	} `json:"product"`
-	Resources []struct {
-		Type client.FlexString `json:"type"`
-		ID   client.FlexString `json:"id"`
-	} `json:"resources"`
+	Resources []apiAddonResource `json:"resources"`
+}
+
+type apiAddonResource struct {
+	Type client.FlexString `json:"type"`
+	ID   client.FlexString `json:"id"`
 }
 
 type addonOrderResourceModel struct {
@@ -532,6 +579,14 @@ type serverAddonOrderModel struct {
 	Timeouts      timeouts.Value `tfsdk:"timeouts"`
 }
 
+func addonOrderResources(resources []apiAddonResource) []addonOrderResourceModel {
+	res := make([]addonOrderResourceModel, len(resources))
+	for i, r := range resources {
+		res[i] = addonOrderResourceModel{Type: flexStr(r.Type), ID: flexStr(r.ID)}
+	}
+	return res
+}
+
 func (m *serverAddonOrderModel) fill(ctx context.Context, tx apiAddonTransaction, diags *diag.Diagnostics) {
 	m.TransactionID = types.StringValue(tx.ID)
 	m.Date = flexStr(tx.Date)
@@ -541,11 +596,7 @@ func (m *serverAddonOrderModel) fill(ctx context.Context, tx apiAddonTransaction
 	if tx.Product.Type.Valid || m.ProductType.IsNull() || m.ProductType.IsUnknown() {
 		m.ProductType = flexStr(tx.Product.Type)
 	}
-	res := make([]addonOrderResourceModel, len(tx.Resources))
-	for i, r := range tx.Resources {
-		res[i] = addonOrderResourceModel{Type: flexStr(r.Type), ID: flexStr(r.ID)}
-	}
-	list, d := types.ListValueFrom(ctx, addonOrderResourceType, res)
+	list, d := types.ListValueFrom(ctx, addonOrderResourceType, addonOrderResources(tx.Resources))
 	diags.Append(d...)
 	m.Resources = list
 }
@@ -622,7 +673,7 @@ func (r *serverAddonOrderResource) Create(ctx context.Context, req resource.Crea
 
 	var last apiAddonTransaction
 	wait := waitEvery(ctx, timeout, orderPollInterval(), "the addon order to become ready", func() (bool, error) {
-		got, err := client.GetObject[apiAddonTransaction](ctx, r.client, addonTransactionPath(tx.ID), "transaction", nil)
+		got, err := readTransaction[apiAddonTransaction](ctx, r.client, addonTransactionPath(tx.ID), tx.ID)
 		if err != nil {
 			return false, err
 		}
@@ -642,17 +693,13 @@ func (r *serverAddonOrderResource) Read(ctx context.Context, req resource.ReadRe
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	tx, err := client.GetObject[apiAddonTransaction](ctx, r.client, addonTransactionPath(state.TransactionID.ValueString()), "transaction", nil)
-	if client.NotFound(err) {
+	tx, err := readTransaction[apiAddonTransaction](ctx, r.client, addonTransactionPath(state.TransactionID.ValueString()), state.TransactionID.ValueString())
+	if client.NotFound(err, "NOT_FOUND") {
 		return // older than 30 days, or a test order: keep the state as it is
 	}
 	if err != nil {
 		resp.Diagnostics.AddError("Error reading server addon order", err.Error())
 		return
-	}
-	if state.Date.IsNull() { // import
-		state.ProductID = types.StringValue(tx.Product.ID)
-		state.ServerNumber = flexInt(tx.ServerNumber)
 	}
 	state.fill(ctx, tx, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
@@ -685,10 +732,24 @@ func (r *serverAddonOrderResource) Delete(ctx context.Context, req resource.Dele
 
 // ImportState insists on a readable transaction, as the server orders do.
 func (r *serverAddonOrderResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	if _, err := client.GetObject[apiAddonTransaction](ctx, r.client, addonTransactionPath(req.ID), "transaction", nil); err != nil {
+	tx, err := readTransaction[apiAddonTransaction](ctx, r.client, addonTransactionPath(req.ID), req.ID)
+	if err != nil {
 		resp.Diagnostics.AddError("Cannot import server addon order",
 			fmt.Sprintf("Transaction %s cannot be read (Robot keeps transactions for 30 days): %v", req.ID, err))
 		return
 	}
+	if strings.TrimSpace(tx.Product.ID) == "" || !tx.ServerNumber.Valid || tx.ServerNumber.Value <= 0 {
+		resp.Diagnostics.AddError("Cannot import server addon order", "Robot did not return a valid product id and server number for this transaction.")
+		return
+	}
 	resource.ImportStatePassthroughID(ctx, path.Root("transaction_id"), req, resp)
+	var state serverAddonOrderModel
+	resp.Diagnostics.Append(resp.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	state.ProductID = types.StringValue(tx.Product.ID)
+	state.ServerNumber = flexInt(tx.ServerNumber)
+	state.fill(ctx, tx, &resp.Diagnostics)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }

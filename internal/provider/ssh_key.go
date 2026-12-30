@@ -103,7 +103,7 @@ func (r *sshKeyResource) Read(ctx context.Context, req resource.ReadRequest, res
 		return
 	}
 	got, err := client.GetObject[apiSSHKey](ctx, r.client, keyPath(state.Fingerprint.ValueString()), "key", nil)
-	if client.NotFound(err) {
+	if client.NotFound(err, "NOT_FOUND") {
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -139,7 +139,7 @@ func (r *sshKeyResource) Delete(ctx context.Context, req resource.DeleteRequest,
 		return
 	}
 	err := r.client.Send(ctx, http.MethodDelete, keyPath(state.Fingerprint.ValueString()), nil, nil)
-	if err != nil && !client.NotFound(err) {
+	if err != nil && !client.NotFound(err, "NOT_FOUND") {
 		resp.Diagnostics.AddError("Error deleting SSH key", err.Error())
 	}
 }

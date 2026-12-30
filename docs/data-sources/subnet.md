@@ -4,11 +4,14 @@ page_title: "hetznerrobot_subnet Data Source - hetznerrobot"
 subcategory: ""
 description: |-
   Reads one subnet of the account.
+  ~> Hetzner removes traffic warnings on 2027-01-12. Each deprecated traffic_* attribute is null when omitted by Robot.
 ---
 
 # hetznerrobot_subnet (Data Source)
 
 Reads one subnet of the account.
+
+~> Hetzner removes traffic warnings on 2027-01-12. Each deprecated `traffic_*` attribute is `null` when omitted by Robot.
 
 ## Example Usage
 

@@ -4,11 +4,14 @@ page_title: "hetznerrobot_subnets Data Source - hetznerrobot"
 subcategory: ""
 description: |-
   Lists the subnets of the account, or of one server.
+  ~> Hetzner removes traffic warnings on 2027-01-12. Each deprecated traffic_* attribute is null when omitted by Robot.
 ---
 
 # hetznerrobot_subnets (Data Source)
 
 Lists the subnets of the account, or of one server.
+
+~> Hetzner removes traffic warnings on 2027-01-12. Each deprecated `traffic_*` attribute is `null` when omitted by Robot.
 
 ## Example Usage
 

@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 
@@ -64,7 +65,11 @@ func (m *subnetModel) fill(a apiSubnet) {
 func subnetPath(ip string) string { return "/subnet/" + escape(ip) }
 
 func readSubnet(ctx context.Context, c *client.Client, ip string) (apiSubnet, error) {
-	return client.GetObject[apiSubnet](ctx, c, subnetPath(ip), "subnet", nil)
+	got, err := client.GetObject[apiSubnet](ctx, c, subnetPath(ip), "subnet", nil)
+	if err == nil && got.IP == "" {
+		return got, fmt.Errorf("missing subnet address in the Robot response for %q", ip)
+	}
+	return got, err
 }
 
 func (r *subnetResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -76,10 +81,9 @@ func (r *subnetResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 		MarkdownDescription: "An IPv4 or IPv6 subnet of a server, adopted to manage its traffic warnings. Subnets cannot be " +
 			"created here (order one with `hetznerrobot_server_addon_order`). Destroying the resource only forgets the subnet; " +
 			"cancel it with `hetznerrobot_subnet_cancellation`." +
-			trafficDeprecationNote("They are the only setting of this resource, so it will be removed in the next "+
-				"breaking release: read the subnet with the `hetznerrobot_subnet` data source instead. Remove the "+
-				"resource block before upgrading to that release — that only forgets the subnet; the release without "+
-				"the resource cannot read it from state any more."),
+			trafficDeprecationNote("The next breaking release drops this resource. Read the subnet with the "+
+				"`hetznerrobot_subnet` data source, remove the resource block, review the plan and apply before "+
+				"upgrading. Removing the resource only forgets the subnet."),
 		DeprecationMessage: "Hetzner removes traffic warnings, the only setting of this resource, from the Robot webservice on " +
 			trafficCutoff + ". Use the hetznerrobot_subnet data source instead, and remove the resource block before upgrading to the " +
 			"release that drops it — removing it only forgets the subnet.",
@@ -95,16 +99,27 @@ func (r *subnetResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 	}
 }
 
-func (r *subnetResource) apply(ctx context.Context, plan *subnetModel) error {
-	if plan.configured() {
-		if _, err := client.SendObject[apiSubnet](ctx, r.client, http.MethodPost, subnetPath(plan.IP.ValueString()), "subnet",
-			plan.form()); err != nil {
-			return err
-		}
-	}
-	got, err := readSubnet(ctx, r.client, plan.IP.ValueString())
+func (r *subnetResource) apply(ctx context.Context, plan *subnetModel, prior trafficSettings) error {
+	ip := plan.IP.ValueString()
+	got, err := readSubnet(ctx, r.client, ip)
 	if err != nil {
 		return err
+	}
+	form, err := plan.formFor(got.apiTraffic, prior)
+	if err != nil {
+		return err
+	}
+	if len(form) > 0 {
+		if _, err := client.SendObject[apiSubnet](ctx, r.client, http.MethodPost, subnetPath(ip), "subnet", form); err != nil {
+			return err
+		}
+		got, err = readSubnet(ctx, r.client, ip)
+		if err != nil {
+			return err
+		}
+		if err := got.checkApplied(form); err != nil {
+			return err
+		}
 	}
 	plan.fill(got)
 	return nil
@@ -116,7 +131,7 @@ func (r *subnetResource) Create(ctx context.Context, req resource.CreateRequest,
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.apply(ctx, &plan); err != nil {
+	if err := r.apply(ctx, &plan, trafficSettings{}); err != nil {
 		resp.Diagnostics.AddError("Error updating subnet traffic warnings", err.Error())
 		return
 	}
@@ -130,7 +145,7 @@ func (r *subnetResource) Read(ctx context.Context, req resource.ReadRequest, res
 		return
 	}
 	got, err := readSubnet(ctx, r.client, state.IP.ValueString())
-	if client.NotFound(err) {
+	if client.NotFound(err, "SUBNET_NOT_FOUND") {
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -138,20 +153,24 @@ func (r *subnetResource) Read(ctx context.Context, req resource.ReadRequest, res
 		resp.Diagnostics.AddError("Error reading subnet", err.Error())
 		return
 	}
+	prior := state.trafficSettings
 	state.fill(got)
+	state.retainHistory(prior, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
 func (r *subnetResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan subnetModel
+	var plan, state subnetModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.apply(ctx, &plan); err != nil {
+	if err := r.apply(ctx, &plan, state.trafficSettings); err != nil {
 		resp.Diagnostics.AddError("Error updating subnet traffic warnings", err.Error())
 		return
 	}
+	plan.retainHistory(state.trafficSettings, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -252,7 +271,7 @@ func (r *subnetMACResource) Read(ctx context.Context, req resource.ReadRequest, 
 		return
 	}
 	got, err := client.GetObject[apiSubnetMAC](ctx, r.client, subnetMACPath(state.IP.ValueString()), "mac", nil)
-	if client.NotFound(err) {
+	if client.NotFound(err, "SUBNET_NOT_FOUND", "MAC_NOT_AVAILABLE") {
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -284,7 +303,7 @@ func (r *subnetMACResource) Delete(ctx context.Context, req resource.DeleteReque
 		return
 	}
 	err := r.client.Send(ctx, http.MethodDelete, subnetMACPath(state.IP.ValueString()), nil, nil)
-	if err != nil && !client.NotFound(err) {
+	if err != nil && !client.NotFound(err, "SUBNET_NOT_FOUND", "MAC_NOT_AVAILABLE") {
 		resp.Diagnostics.AddError("Error resetting subnet MAC address", err.Error())
 	}
 }
@@ -318,7 +337,7 @@ func (d *subnetDataSource) Metadata(_ context.Context, req datasource.MetadataRe
 
 func (d *subnetDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = dschema.Schema{
-		MarkdownDescription: "Reads one subnet of the account.",
+		MarkdownDescription: "Reads one subnet of the account." + trafficDSNote,
 		Attributes: with(subnetDSAttrs(), map[string]dschema.Attribute{
 			"ip": dsRequiredStr("Net address of the subnet."),
 		}),
@@ -356,7 +375,7 @@ func (d *subnetsDataSource) Metadata(_ context.Context, req datasource.MetadataR
 
 func (d *subnetsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = dschema.Schema{
-		MarkdownDescription: "Lists the subnets of the account, or of one server.",
+		MarkdownDescription: "Lists the subnets of the account, or of one server." + trafficDSNote,
 		Attributes: map[string]dschema.Attribute{
 			"server_ip": dsOptionalStr("Main IP address of a server; only its subnets are listed."),
 			"subnets":   dsList("The subnets.", subnetDSAttrs()),

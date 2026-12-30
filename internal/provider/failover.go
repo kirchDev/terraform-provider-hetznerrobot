@@ -69,12 +69,12 @@ func whileLocked(ctx context.Context, write func() error) error {
 	var last error
 	err := waitFor(ctx, failoverLockedTimeout, "the running failover switch to finish", func() (bool, error) {
 		last = write()
-		if client.HasCode(last, "FAILOVER_LOCKED") {
+		if client.Conflict(last, "FAILOVER_LOCKED") {
 			return false, nil
 		}
 		return true, last
 	})
-	if err != nil && last != nil && client.HasCode(last, "FAILOVER_LOCKED") {
+	if err != nil && last != nil && client.Conflict(last, "FAILOVER_LOCKED") {
 		return last
 	}
 	return err
@@ -105,7 +105,7 @@ func (r *failoverResource) route(ctx context.Context, ip, target string) error {
 	return whileLocked(ctx, func() error {
 		_, err := client.SendObject[apiFailover](ctx, r.client, http.MethodPost, failoverPath(ip), "failover",
 			url.Values{"active_server_ip": {target}})
-		if client.HasCode(err, "FAILOVER_ALREADY_ROUTED") {
+		if client.Conflict(err, "FAILOVER_ALREADY_ROUTED") {
 			return nil
 		}
 		return err
@@ -150,7 +150,7 @@ func (r *failoverResource) Read(ctx context.Context, req resource.ReadRequest, r
 		return
 	}
 	got, err := readFailover(ctx, r.client, state.IP.ValueString())
-	if client.NotFound(err) {
+	if client.NotFound(err, "NOT_FOUND") {
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -185,7 +185,7 @@ func (r *failoverResource) Delete(ctx context.Context, req resource.DeleteReques
 	err := whileLocked(ctx, func() error {
 		return r.client.Send(ctx, http.MethodDelete, failoverPath(state.IP.ValueString()), nil, nil)
 	})
-	if err != nil && !client.NotFound(err) {
+	if err != nil && !client.NotFound(err, "NOT_FOUND") {
 		resp.Diagnostics.AddError("Error deleting failover routing", err.Error())
 	}
 }

@@ -4,11 +4,14 @@ page_title: "hetznerrobot_ips Data Source - hetznerrobot"
 subcategory: ""
 description: |-
   Lists the single IPv4 addresses of the account, or of one server. IPv6 addresses are subnets — see hetznerrobot_subnets.
+  ~> Hetzner removes traffic warnings on 2027-01-12. Each deprecated traffic_* attribute is null when omitted by Robot.
 ---
 
 # hetznerrobot_ips (Data Source)
 
 Lists the single IPv4 addresses of the account, or of one server. IPv6 addresses are subnets — see `hetznerrobot_subnets`.
+
+~> Hetzner removes traffic warnings on 2027-01-12. Each deprecated `traffic_*` attribute is `null` when omitted by Robot.
 
 ## Example Usage
 

@@ -81,7 +81,7 @@ func storageBoxSubaccountPath(boxID int64, username string) string {
 }
 
 func listStorageBoxSubaccounts(ctx context.Context, c *client.Client, boxID int64) ([]apiStorageBoxSubaccount, error) {
-	return client.GetList[apiStorageBoxSubaccount](ctx, c, storageBoxPath(boxID)+"/subaccount", "subaccount", nil)
+	return listStorageBoxChildren(ctx, c, boxID, "subaccount", func(row apiStorageBoxSubaccount) string { return row.Username })
 }
 
 // findStorageBoxSubaccount reads one sub-account through the list — there is
@@ -118,6 +118,7 @@ func (r *storageBoxSubaccountResource) Metadata(_ context.Context, req resource.
 
 func (r *storageBoxSubaccountResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
+		DeprecationMessage:  storageBoxDeprecation,
 		MarkdownDescription: "A sub-account of a Storage Box — an extra login confined to one directory." + storageBoxNote,
 		Attributes: map[string]schema.Attribute{
 			"storagebox_id":         reqIntNew("Storage Box the sub-account belongs to."),
@@ -187,12 +188,12 @@ func (r *storageBoxSubaccountResource) Read(ctx context.Context, req resource.Re
 	}
 	boxID := state.StorageBoxID.ValueInt64()
 	got, ok, err := findStorageBoxSubaccount(ctx, r.client, boxID, state.Username.ValueString())
-	if client.NotFound(err) || (err == nil && !ok) {
+	if err == nil && !ok {
 		resp.State.RemoveResource(ctx)
 		return
 	}
 	if err != nil {
-		resp.Diagnostics.AddError("Error reading Storage Box sub-account", err.Error())
+		resp.Diagnostics.AddError("Error reading Storage Box sub-account", storageBoxReadError(err))
 		return
 	}
 	state.fill(boxID, got)
@@ -253,7 +254,7 @@ func (r *storageBoxSubaccountResource) Delete(ctx context.Context, req resource.
 	}
 	err := r.client.Send(ctx, http.MethodDelete,
 		storageBoxSubaccountPath(state.StorageBoxID.ValueInt64(), state.Username.ValueString()), nil, nil)
-	if err != nil && !client.NotFound(err) {
+	if err != nil && !client.NotFound(err, "STORAGEBOX_NOT_FOUND", "STORAGEBOX_SUBACCOUNT_NOT_FOUND") {
 		resp.Diagnostics.AddError("Error deleting Storage Box sub-account", err.Error())
 	}
 }
@@ -303,7 +304,8 @@ func (d *storageBoxSubaccountsDataSource) Metadata(_ context.Context, req dataso
 
 func (d *storageBoxSubaccountsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = dschema.Schema{
-		MarkdownDescription: "Lists the sub-accounts of a Storage Box (without passwords — Robot never returns them)." + storageBoxNote,
+		DeprecationMessage:  storageBoxDeprecation,
+		MarkdownDescription: "Lists the sub-accounts of a Storage Box (without passwords — Robot never returns them)." + storageBoxListNote + storageBoxNote,
 		Attributes: map[string]dschema.Attribute{
 			"storagebox_id": dsRequiredInt("Storage Box to list."),
 			"subaccounts": dsList("The sub-accounts.", map[string]dschema.Attribute{
@@ -332,7 +334,7 @@ func (d *storageBoxSubaccountsDataSource) Read(ctx context.Context, req datasour
 	boxID := cfg.StorageBoxID.ValueInt64()
 	list, err := listStorageBoxSubaccounts(ctx, d.client, boxID)
 	if err != nil {
-		resp.Diagnostics.AddError("Error listing Storage Box sub-accounts", err.Error())
+		resp.Diagnostics.AddError("Error listing Storage Box sub-accounts", storageBoxReadError(err))
 		return
 	}
 	cfg.Subaccounts = make([]storageBoxSubaccountSummaryModel, len(list))

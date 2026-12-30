@@ -424,11 +424,26 @@ func configuresRules(plan *firewallModel) bool {
 // not know (left out of the configuration while something else changed) come
 // from prior, so a status change never drops the rules.
 func (r *firewallResource) write(ctx context.Context, plan, prior *firewallModel, diags *diag.Diagnostics) {
-	if plan.MailRuleOwner.ValueString() == "hetzner" && hasMailPair(plan.OutputRules) {
+	applyTemplate := !plan.TemplateID.IsNull() && (prior == nil || !plan.TemplateID.Equal(prior.TemplateID))
+	output := plan.OutputRules
+	if applyTemplate && plan.MailRuleOwner.ValueString() != "user" {
+		// The plan leaves output_rules unknown when applying a template by ID.
+		template, err := readFirewallTemplate(ctx, r.client, plan.TemplateID.ValueInt64())
+		if err != nil {
+			diags.AddAttributeError(path.Root("template_id"), "Error reading firewall template", err.Error())
+			return
+		}
+		output = firewallRulesList(template.Rules.Output)
+	}
+	if plan.MailRuleOwner.ValueString() == "hetzner" && hasMailPair(output) {
+		if applyTemplate {
+			diags.AddAttributeError(path.Root("template_id"), "Locked mail rules in template", "Remove the locked mail rule pair from the template or select a template without it, then refresh state before applying.")
+			return
+		}
 		diags.AddAttributeError(path.Root("output_rules"), "Locked mail rules in configuration", "Remove the locked mail rule pair from output_rules and refresh state before applying.")
 		return
 	}
-	if plan.MailRuleOwner.IsNull() && (hasMailPair(prior.OutputRules) || hasMailPair(plan.OutputRules)) {
+	if plan.MailRuleOwner.IsNull() && (hasMailPair(prior.OutputRules) || hasMailPair(output)) {
 		diags.AddError("Choose who manages the mail rules", `Set mail_rule_owner to "hetzner" for locked rules or "user" for editable rules before changing this firewall.`)
 		return
 	}
@@ -443,8 +458,6 @@ func (r *firewallResource) write(ctx context.Context, plan, prior *firewallModel
 		status = prior.Status.ValueString()
 	}
 	form.Set("status", status)
-
-	applyTemplate := !plan.TemplateID.IsNull() && (prior == nil || !plan.TemplateID.Equal(prior.TemplateID))
 	ipv6 := plan.FilterIPv6
 	if !applyTemplate && prior != nil && (ipv6.IsUnknown() || ipv6.IsNull()) {
 		ipv6 = prior.FilterIPv6

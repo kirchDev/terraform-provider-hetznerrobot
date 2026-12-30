@@ -398,6 +398,9 @@ func mockFirewallView(f map[string]any, deleted bool) map[string]any {
 		out[k] = f[k]
 	}
 	in, o := f["input"].([]map[string]any), f["output"].([]map[string]any)
+	if locked, ok := f["locked"].([]map[string]any); ok {
+		o = append(locked, o...)
+	}
 	switch {
 	case len(in)+len(o) > 0:
 		out["rules"] = map[string]any{"input": in, "output": o}

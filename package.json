@@ -1,7 +1,7 @@
 {
   "$schema": "https://www.schemastore.org/package.json",
   "name": "terraform-provider-hetznerrobot",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "OpenTofu / Terraform provider for Hetzner Robot (dedicated servers).",
   "keywords": [
     "dedicated-server",
